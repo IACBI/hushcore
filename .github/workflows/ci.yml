@@ -7,13 +7,15 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to the commit of the release named beside them: a tag can be moved.
+# dtolnay/rust-toolchain asks for a commit of its master branch and then needs "toolchain".
 jobs:
   # HushCore ships its own virtual device on every platform; nothing may point users at third-party
   # virtual audio software again.
   no-third-party-audio:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Search sources for third-party virtual audio names
         run: |
           if grep -rniE "vb-audio|vb-cable|voicemeeter|blackhole|CABLE (Input|Output)" \
@@ -32,13 +34,27 @@ jobs:
       matrix:
         python-version: ["3.10", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: backend/requirements*.txt
+
+      # One backend test loads the built dashboard under its Content-Security-Policy and is skipped
+      # when there is none.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the dashboard
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
 
       # sounddevice fails to import without the PortAudio shared library
       - name: Install PortAudio
@@ -57,9 +73,9 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -67,7 +83,65 @@ jobs:
 
       - run: npm ci
 
+      - run: npm test
+
       - run: npm run build
+
+  # Known vulnerabilities in the locked or declared dependencies. Every step runs, so one report
+  # does not hide the others.
+  dependency-audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: engine
+
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+      - name: cargo audit
+        if: ${{ !cancelled() }}
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit --file engine/Cargo.lock
+
+      # CVE-2026-137940 (Pillow ImageMath, no fixed release yet) is not reachable: the backend uses
+      # Pillow only to draw the tray icon and opens no image files. Remove the exception once fixed.
+      - name: pip-audit
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940
+
+  # The loopback rings of the Windows driver and the macOS plug-in, without a kernel or Core Audio.
+  driver-rings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Windows driver ring
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Wno-multichar -Idriver/windows/tests/host \
+            driver/windows/tests/ring_test.cpp driver/windows/src/Ring.cpp -o "$RUNNER_TEMP/ring_test"
+          "$RUNNER_TEMP/ring_test"
+      - name: macOS plug-in ring
+        run: make -C driver/macos ring-test
 
   engine:
     strategy:
@@ -79,17 +153,18 @@ jobs:
       run:
         working-directory: engine
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install PulseAudio client headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpulse-dev pkg-config
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine
 
@@ -102,7 +177,7 @@ jobs:
       - name: Chain benchmark
         run: cargo run --release --locked --example bench_chain
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hushcore-engine-${{ runner.os }}
           path: |
@@ -115,15 +190,15 @@ jobs:
   linux-e2e:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash tools/linux-docker/run.sh
 
   windows-driver:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: microsoft/setup-msbuild@v2
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
 
       - name: Test-signing certificate
         shell: pwsh
@@ -166,7 +241,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - uses: actions/upload-artifact@v4
+      # The public half only; the private key stays in this runner's certificate store.
+      - name: Add the test certificate
+        shell: pwsh
+        run: Copy-Item "$env:RUNNER_TEMP\hushcore-test.cer" dist\driver\windows\
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hushcore-driver-windows-testsigned
           path: dist/driver/windows/
@@ -177,7 +257,7 @@ jobs:
   macos-plugin:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - run: bash scripts/macos/build-plugin.sh
 
@@ -189,17 +269,23 @@ jobs:
       - run: driver/macos/build/loopback_test --list
 
       - name: Loopback test
+        # Exit status 3: frames arrived but all were silent, which is what macOS delivers without
+        # microphone permission. Every other failure is a real one.
         run: |
-          if ! driver/macos/build/loopback_test; then
-            echo "::warning::full loopback check failed (microphone permission on the runner?); checking buffer delivery only"
+          status=0
+          driver/macos/build/loopback_test || status=$?
+          if [ "$status" -eq 3 ]; then
+            echo "::warning::the loopback signal was not verified: only silence was recorded (no microphone permission on the runner?)"
             driver/macos/build/loopback_test --delivery-only
+          else
+            exit "$status"
           fi
 
       - name: Uninstall
         if: always()
         run: sudo bash scripts/macos/uninstall-plugin.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hushcore-plugin-macos-adhoc
           path: dist/driver/macos/
