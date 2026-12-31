@@ -12,7 +12,7 @@ install and build wrappers are in `scripts/macos/`.
 
 ## Status
 
-The plug-in is built, installed and tested on the `macos-14` runner in CI (see
+The plug-in is built, installed and tested on the `macos-15` runner in CI (see
 "Verification status" at the end). It has not been run on a physical Mac.
 
 ## Design
@@ -151,7 +151,7 @@ are not stored in this repository.
 
 ## Verification status
 
-Checked in CI on the `macos-14` runner (`macos-plugin` job in `.github/workflows/ci.yml`):
+Checked in CI on the `macos-15` runner (`macos-plugin` job in `.github/workflows/ci.yml`):
 
 - the bundle compiles for arm64 and x86_64 with `-Werror` and passes `codesign --verify --strict`;
 - `sudo scripts/macos/install-plugin.sh` installs it, `coreaudiod` loads it, and both devices appear;

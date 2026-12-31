@@ -56,9 +56,13 @@ jobs:
           npm ci
           npm run build
 
-      # sounddevice fails to import without the PortAudio shared library
-      - name: Install PortAudio
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      # sounddevice fails to import without the PortAudio library, and Ubuntu's build of that fails
+      # without a sound server.
+      - name: Install PortAudio and start a sound server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 pulseaudio
+          pulseaudio --start --exit-idle-time=-1
 
       # Only what the tests import. pedalboard and pystray are not needed without audio hardware or a desktop.
       - name: Install test dependencies
@@ -147,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-14, ubuntu-24.04]
+        os: [windows-latest, macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -255,7 +259,7 @@ jobs:
   # GitHub's macOS runners allow passwordless sudo, so the plug-in is installed into coreaudiod and
   # exercised for real, then removed.
   macos-plugin:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

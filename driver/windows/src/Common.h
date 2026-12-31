@@ -51,8 +51,8 @@ inline void* __cdecl operator new(size_t Size, ULONG64 PoolFlags, ULONG Tag)
 }
 
 // Replacement deletes may not be inline (C4595); they are defined in Adapter.cpp.
-void __cdecl operator delete(void* Pointer);
-void __cdecl operator delete(void* Pointer, size_t Size);
+void __cdecl operator delete(void* Pointer) noexcept;
+void __cdecl operator delete(void* Pointer, size_t Size) noexcept;
 
 inline void __cdecl operator delete(void* Pointer, ULONG64, ULONG)
 {

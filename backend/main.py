@@ -258,7 +258,7 @@ def _create_engine(name):
         try:
             # Imported on use: a missing PortAudio library must not stop the native engine.
             from audio_processor import AudioProcessor
-        except (ImportError, OSError) as e:
+        except Exception as e:  # sounddevice raises its own error type when PortAudio finds no sound server
             raise EngineUnavailableError(f"The Python audio engine is not available: {e}") from e
         _python_engine = AudioProcessor(settings)
     return _python_engine

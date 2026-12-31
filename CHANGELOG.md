@@ -48,6 +48,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
   at low sample rates.
 - **Backend:** starting on a port that is in use now ends with a message, and an audio driver that hangs no longer
   keeps HushCore from exiting.
+- **Backend:** HushCore starts on Linux without a running sound server instead of crashing, if the native engine is
+  installed.
 - **Backend:** VST3 hosting works when the Python engine was already running because the native one had failed.
 - **Windows driver:** audio from an earlier run could be replayed, frames were lost at pause, and the reported
   position could be ahead of the copied audio.

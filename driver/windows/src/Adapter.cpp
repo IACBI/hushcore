@@ -15,14 +15,14 @@ extern "C" NTSTATUS HushStartDevice(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP 
 #pragma alloc_text(PAGE, HushAddDevice)
 #pragma alloc_text(PAGE, HushStartDevice)
 
-void __cdecl operator delete(void* Pointer)
+void __cdecl operator delete(void* Pointer) noexcept
 {
     if (Pointer != nullptr) {
         ExFreePoolWithTag(Pointer, HUSH_POOLTAG);
     }
 }
 
-void __cdecl operator delete(void* Pointer, size_t Size)
+void __cdecl operator delete(void* Pointer, size_t Size) noexcept
 {
     UNREFERENCED_PARAMETER(Size);
     if (Pointer != nullptr) {

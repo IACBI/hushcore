@@ -104,10 +104,10 @@ bash tools/linux-docker/run.sh
 | `frontend` | ubuntu | theme contrast and visualizer tests, dashboard builds |
 | `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages |
 | `driver-rings` | ubuntu | loopback ring logic of the Windows driver and the macOS plug-in |
-| `engine` | windows, macos-14, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark |
+| `engine` | windows, macos-15, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark |
 | `linux-e2e` | ubuntu-24.04 + Docker | audio reaches HushCore Microphone; reconnect; cleanup |
 | `windows-driver` | windows-2022 | driver builds for x64 and ARM64 (test-signed), InfVerif passes on both |
-| `macos-plugin` | macos-14 | plug-in builds, installs into coreaudiod, runs the loopback test (delivery check only when the recording is silent, as without microphone permission), uninstalls |
+| `macos-plugin` | macos-15 | plug-in builds, installs into coreaudiod, runs the loopback test (delivery check only when the recording is silent, as without microphone permission), uninstalls |
 
 Hardware-only checks (a real unplug, sleep/resume, a test-signed driver on a VM) are listed in
 [VIRTUAL_DEVICE.md](VIRTUAL_DEVICE.md#manual-release-checks). What CI does not prove is listed in the

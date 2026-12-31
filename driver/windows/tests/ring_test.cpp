@@ -1,8 +1,8 @@
 // User-mode test of the driver's loopback ring (src/Ring.cpp) against the stub headers in host/.
 // It covers the ring's policy only; the WaveRT stream needs a real Windows installation.
 //
-//   c++ -std=c++17 -Wno-multichar -Idriver/windows/tests/host \
-//       driver/windows/tests/ring_test.cpp driver/windows/src/Ring.cpp -o ring_test && ./ring_test
+//   c++ -std=c++17 -Wno-multichar -Idriver/windows/tests/host -o ring_test
+//       driver/windows/tests/ring_test.cpp driver/windows/src/Ring.cpp
 #include "../src/Common.h"
 
 #include <stdio.h>

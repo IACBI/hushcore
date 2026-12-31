@@ -28,7 +28,7 @@ jobs:
           - os: windows-latest
             name: windows-x64
             binary: hushcore-engine.exe
-          - os: macos-14
+          - os: macos-15
             name: macos-universal
             binary: hushcore-engine
           - os: ubuntu-24.04
@@ -129,7 +129,7 @@ jobs:
           if-no-files-found: error
 
   macos-plugin:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash scripts/macos/build-plugin.sh

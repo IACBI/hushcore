@@ -814,6 +814,18 @@ def test_native_engine_works_without_the_python_engine(native_api, api, app_env,
     assert (body["active"], body["mode"]) == ("native", "native")
 
 
+def test_backend_starts_with_the_native_engine_when_portaudio_finds_no_sound_server(native_api, app_env, monkeypatch):
+    class BrokenModule(types.ModuleType):
+        def __getattr__(self, name):
+            raise RuntimeError("Error initializing PortAudio: PulseAudio_Initialize: Can't connect to server")
+
+    monkeypatch.setitem(sys.modules, "audio_processor", BrokenModule("audio_processor"))
+    monkeypatch.setattr(app_env, "_python_engine", None)
+    app_env.engine_mode = "python"
+    app_env.processor = app_env._create_initial_engine()
+    assert app_env._engine_name(app_env.processor) == "native"
+
+
 def test_auto_mode_uses_python_for_hq_ai_only_when_it_is_installed(native_api, api, app_env, monkeypatch):
     assert api.post("/api/engine", json={"engine": "auto"}).json()["active"] == "native"
     monkeypatch.setattr(app_env, "_hq_ai_available", lambda: False)
