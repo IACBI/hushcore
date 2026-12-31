@@ -43,7 +43,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
   longer allows Google Fonts or inline styles.
 - Changing a device while HushCore is stopped no longer starts the engine.
 - The Windows driver requires Windows 10 2004 or later, which it already needed to load.
-- The launchers build the dashboard again when its source is newer, for example after an update.
+- The launchers build the dashboard again when its source is newer, for example after an update. `run.sh` says why a
+  native engine does not run, such as a missing `libpulse0`.
 - `--rebuild` renames an engine in `backend/bin`, which would otherwise hide the new build. The launchers create
   `venv` again when its Python was removed.
 

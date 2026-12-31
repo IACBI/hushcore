@@ -39,7 +39,7 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 - Windows 10 or 11 (the virtual microphone driver needs version 2004 or later), macOS 11 or newer, or a Linux desktop with PipeWire or PulseAudio. The launcher is `run.bat` on Windows and `run.sh` on macOS and Linux.
 - Python 3.10 or newer, on `PATH`.
 - Node.js 20.19+ or 22.12+ (Node 21 is not supported), only to build the dashboard from source. If `backend\static\index.html` already exists, the build is skipped and Node is not needed.
-- The HushCore virtual device, to pass the processed voice to other apps (see Installation). On Linux, `libportaudio2` for the Python engine, and `libpulse-dev` and `pkg-config` to build the native one.
+- The HushCore virtual device, to pass the processed voice to other apps (see Installation). On Linux, `libpulse0` for the native engine and `libportaudio2` for the Python engine, and `libpulse-dev` and `pkg-config` to build the native one.
 - Optional, for the native engine: [Rust](https://rustup.rs/) (stable). Without it HushCore uses the Python engine and has no HQ AI. Or download the engine for your platform from the project's GitHub release and place it in `backend/bin`:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` contains `hushcore-engine.exe`; put it at `backend\bin\hushcore-engine.exe`.
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, and Linux: `hushcore-engine-<tag>-linux-x64.zip`. Both contain `hushcore-engine`; put it at `backend/bin/hushcore-engine`.
@@ -187,7 +187,7 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 - Windows 10 veya 11 (sanal mikrofon sürücüsü için 2004 ya da sonrası), macOS 11 veya daha yeni ya da PipeWire veya PulseAudio kullanan bir Linux masaüstü. Başlatıcı Windows'ta `run.bat`, macOS ve Linux'ta `run.sh` dosyasıdır.
 - Python 3.10 veya daha yeni, `PATH` içinde.
 - Node.js 20.19+ ya da 22.12+ (Node 21 desteklenmez); yalnızca paneli kaynaktan derlemek için gerekir. `backend\static\index.html` zaten varsa derleme atlanır ve Node gerekmez.
-- İşlenmiş sesi diğer uygulamalara aktarmak için HushCore sanal aygıtı (bkz. Kurulum). Linux'ta Python motoru için `libportaudio2`, yerel motoru derlemek için `libpulse-dev` ve `pkg-config`.
+- İşlenmiş sesi diğer uygulamalara aktarmak için HushCore sanal aygıtı (bkz. Kurulum). Linux'ta yerel motor için `libpulse0`, Python motoru için `libportaudio2`, yerel motoru derlemek için `libpulse-dev` ve `pkg-config`.
 - İsteğe bağlı, yerel motor için: [Rust](https://rustup.rs/) (stable). Rust yoksa HushCore Python motorunu kullanır ve HQ AI çalışmaz. Ya da motoru platformunuza uygun olarak projenin GitHub sürümünden indirip `backend/bin` klasörüne koyabilirsiniz:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` içinde `hushcore-engine.exe` bulunur; `backend\bin\hushcore-engine.exe` olarak koyun.
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, Linux: `hushcore-engine-<tag>-linux-x64.zip`. İkisinde de `hushcore-engine` bulunur; `backend/bin/hushcore-engine` olarak koyun.

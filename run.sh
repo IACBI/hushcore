@@ -83,11 +83,25 @@ engine_present() {
     [ -f "backend/bin/$ENGINE_NAME" ] || [ -f "engine/target/release/$ENGINE_NAME" ]
 }
 
-# An engine that has HQ AI ends without an error here, because its input is empty.
-engine_is_old() {
-    local engine="engine/target/release/$ENGINE_NAME"
+# Says what is wrong with the engine, if anything. One that has HQ AI ends without an error here, because its
+# input is empty; an older one ends with 1, and any other status means that the system could not run it.
+engine_problem() {
+    local engine="engine/target/release/$ENGINE_NAME" status=0
     [ ! -f "backend/bin/$ENGINE_NAME" ] || engine="backend/bin/$ENGINE_NAME"
-    [ -f "$engine" ] && ! "$engine" denoise </dev/null >/dev/null 2>&1
+    [ -f "$engine" ] || return 0
+    "$engine" denoise </dev/null >/dev/null 2>&1 || status=$?
+    case "$status" in
+        0) ;;
+        1) echo "The native engine is from an older version without HQ AI." ;;
+        *)
+            echo "The native engine in $engine does not run on this system."
+            if [ "$(uname -s)" = Darwin ]; then
+                echo "macOS may have blocked it: allow it in System Settings > Privacy & Security, then start HushCore again."
+            else
+                echo "It needs PulseAudio's client library: sudo apt install libpulse0"
+            fi
+            ;;
+    esac
 }
 
 # The backend prefers backend/bin, so an engine there would hide the one just built.
@@ -151,9 +165,10 @@ fi
 echo
 echo "Native audio engine (optional)"
 old_engine=0
-if engine_is_old; then
+problem=$(engine_problem 2>/dev/null)
+if [ -n "$problem" ]; then
     old_engine=1
-    echo "The native engine is from an older version without HQ AI."
+    echo "$problem"
 fi
 if [ "$FLAG_REBUILD" = 1 ] || [ "$old_engine" = 1 ] || ! engine_present; then
     if command -v cargo >/dev/null 2>&1; then
@@ -166,7 +181,7 @@ if [ "$FLAG_REBUILD" = 1 ] || [ "$old_engine" = 1 ] || ! engine_present; then
         fi
     elif engine_present; then
         echo "[WARNING] Rust (cargo) was not found, so the native engine was not rebuilt."
-        [ "$old_engine" = 0 ] || echo "[WARNING] HQ AI needs a new engine. Install Rust from https://rustup.rs/ or download the engine, see README.md."
+        [ "$old_engine" = 0 ] || echo "[WARNING] HQ AI needs a working, current engine. Fix it as described above, download it (see README.md), or install Rust from https://rustup.rs/."
     else
         echo "Rust (cargo) was not found, so the Python engine will be used, without HQ AI."
         echo "Install Rust from https://rustup.rs/ to enable the native engine. This is optional."
