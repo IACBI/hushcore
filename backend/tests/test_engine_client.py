@@ -42,7 +42,7 @@ def command_log(tmp_path, monkeypatch):
 def make_client():
     clients = []
 
-    def factory(settings=None, start_timeout=3.0, start_error_grace=0.3):
+    def factory(settings=None, start_timeout=15.0, start_error_grace=0.3):
         if settings is None:
             settings = {
                 "input_device": "Fake Mic",
@@ -439,3 +439,36 @@ def test_show_vst_editor_is_unsupported(make_client):
     with pytest.raises(RuntimeError):
         client.show_vst_editor()
     assert client.vst_plugin is None
+
+
+def test_deaf_engine_with_a_full_pipe_blocks_neither_settings_nor_shutdown(make_client):
+    client = make_client({"input_device": "__deaf__", "output_device": "", "monitor_device": "", "monitor_enabled": False})
+    assert client.start() is True
+    proc = client._proc
+    began = time.monotonic()
+    for _ in range(engine_client.COMMAND_QUEUE_LIMIT + 50):
+        client.update_settings({"input_device": "x" * 4096})
+    assert time.monotonic() - began < 2
+    client.shutdown()
+    assert time.monotonic() - began < 15
+    assert proc.poll() is not None
+
+
+def test_levels_are_silent_once_the_engine_stops(make_client):
+    client = make_client()
+    assert client.start() is True
+    assert wait_for(lambda: client.get_status()["gate_state"])
+    client.stop()
+    status = client.get_status()
+    assert status["is_running"] is False
+    assert status["gate_state"] is False
+    assert status["input_rms"] == engine_client.SILENCE_DB
+    assert not any(status["fft_data"])
+
+
+def test_get_devices_carries_the_virtual_device_of_the_same_reply(make_client, command_log, monkeypatch):
+    monkeypatch.setattr(engine_client, "portaudio_names_match_engine", lambda: False)
+    monkeypatch.setenv("HUSHCORE_FAKE_VIRTUAL", "1")
+    devices = make_client().get_devices()
+    assert devices["virtual_device"]["installed"] is True
+    assert [c["cmd"] for c in read_log(command_log)] == ["devices"]

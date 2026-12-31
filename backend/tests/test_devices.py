@@ -173,3 +173,11 @@ def test_unknown_platform_has_no_install_command(monkeypatch):
     assert status["platform"] == "freebsd13"
     assert status["install_command"] is None
     assert status["uninstall_command"] is None
+
+
+def test_monitor_never_plays_into_hushcore_sink(use_devices, monkeypatch):
+    use_devices([dev("Mic", inputs=1), dev("Speakers", outputs=2), dev("HushCore Sink", outputs=2)], 0, 1)
+    processor = object.__new__(ap.AudioProcessor)
+    assert processor._find_monitor_idx("") == 1
+    assert processor._find_monitor_idx("Speakers") == 1
+    assert processor._find_monitor_idx("HushCore Sink") is None

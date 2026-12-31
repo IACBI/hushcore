@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -459,7 +460,11 @@ def _vst_settings(path):
     return {**DEFAULT_SETTINGS, "vst_enabled": True, "vst_path": path}
 
 
-@pytest.mark.parametrize("kind", ["relative", "wrong_suffix", "missing", "directory"])
+@pytest.mark.parametrize("kind", [
+    "relative", "wrong_suffix", "missing",
+    pytest.param("directory", marks=pytest.mark.skipif(
+        sys.platform == "darwin", reason="VST3 bundles are directories on macOS")),
+])
 def test_vst_path_that_is_not_a_plugin_file_is_rejected(processor, vst_loads, vst_dir, kind):
     if kind == "relative":
         path = "plugin.vst3"
@@ -503,3 +508,122 @@ def test_vst_file_with_uppercase_suffix_is_loaded_from_its_resolved_path(process
     assert processor.vst_failed is False
     assert processor.vst_plugin is not None
     assert vst_loads == [os.path.realpath(path)]
+
+
+def test_failed_vst_path_is_tried_once_until_reloaded(processor, vst_dir, monkeypatch):
+    path = os.path.join(vst_dir, "broken.vst3")
+    with open(path, "wb"):
+        pass
+    attempts = []
+
+    def fail(name):
+        attempts.append(name)
+        raise RuntimeError("broken plugin")
+
+    monkeypatch.setattr(ap, "VST3Plugin", fail, raising=False)
+    settings = _vst_settings(path)
+    for gain in (1.0, 1.1, 1.2):
+        processor.update_settings({**settings, "input_gain": gain})
+    assert len(attempts) == 1
+    assert processor.vst_failed is True
+    processor.reload_vst()
+    assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("sr", [44100, 48000])
+def test_eco_ns_at_zero_strength_only_delays_the_signal(processor, sr):
+    processor.settings = {
+        **DEFAULT_SETTINGS, "ns_mode": "eco", "ns_eco_strength": 0.0, "gate_enabled": False,
+        "eq_enabled": False, "compressor_enabled": False, "limiter_threshold_db": 0.0,
+    }
+    processor._configure(sr)
+    x = sine(440, 0.3, sr, processor.block_size * 60)
+    y = np.concatenate([processor._process_frame(f) for f in frames_of(x, processor.block_size)])
+    errors = [np.max(np.abs(y[2000:] - x[2000 - d:len(x) - d])) for d in range(processor.block_size * 2)]
+    assert min(errors) < 2e-3
+
+
+def test_noise_suppression_keeps_working_across_gated_pauses(processor):
+    sr = 48000
+
+    def phrase_noise(strength):
+        processor.settings = {
+            **DEFAULT_SETTINGS, "ns_mode": "eco", "ns_eco_strength": strength, "gate_threshold_db": -45.0,
+            "eq_enabled": False, "compressor_enabled": False,
+        }
+        processor._configure(sr)
+        noise = 0.0015 * np.random.default_rng(3).standard_normal(sr * 8).astype(np.float32)
+        t = np.arange(len(noise)) / sr
+        talking = (t % 2.0) >= 1.0  # one second of pause, one second of speech
+        x = noise + (talking * 0.2 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+        y = np.concatenate([processor._process_frame(f) for f in frames_of(x, processor.block_size)])
+        last = y[int(7.3 * sr):int(7.9 * sr)]
+        spectrum = np.abs(np.fft.rfft(last * np.hanning(len(last))))
+        freqs = np.fft.rfftfreq(len(last), 1 / sr)
+        return 20 * np.log10(np.sqrt(np.mean(spectrum[(freqs > 2000) & (freqs < 10000)] ** 2)))
+
+    assert phrase_noise(1.0) - phrase_noise(0.0) < -6.0
+
+
+@pytest.mark.parametrize("sr", [8000, 11025, 16000])
+def test_filters_stay_stable_at_low_sample_rates(processor, sr):
+    processor.settings = {
+        **DEFAULT_SETTINGS, "deesser_enabled": True, "deesser_threshold_db": -60.0, "deesser_amount": 1.0,
+        "exciter_enabled": True, "exciter_frequency": 8000.0, "eq_low_gain_db": 12.0, "eq_mid_gain_db": 12.0,
+        "eq_high_gain_db": 12.0, "gate_enabled": False,
+    }
+    processor._configure(sr)
+    noise = 0.3 * np.random.default_rng(1).standard_normal(sr * 2).astype(np.float32)
+    out = np.concatenate([processor._process_frame(f) for f in frames_of(noise, processor.block_size)])
+    assert np.isfinite(out).all()
+    assert 0.01 < rms(out[len(out) // 2:]) <= 1.0
+
+
+@pytest.mark.parametrize("output_gain, peak", [(0.0, 0.0), (4.0, 1.0)])
+def test_mute_and_limit_hold_when_the_dsp_chain_fails(processor, monkeypatch, output_gain, peak):
+    processor._configure(48000)
+    processor.settings["output_gain"] = output_gain
+    monkeypatch.setattr(processor, "_process_frame", lambda *a: 1 / 0)
+    block = processor.block_size
+    session = processor._session = object()
+    processor.running.set()
+    loop = threading.Thread(target=processor._processing_loop, args=(session,), daemon=True)
+    loop.start()
+    try:
+        before = processor._output_ring.available
+        processor._input_ring.write(sine(440, 0.5, 48000, block))
+        processor._frame_ready.set()
+        deadline = time.monotonic() + 5
+        while processor._output_ring.available < before + block and time.monotonic() < deadline:
+            time.sleep(0.005)
+        out = processor._output_ring.read(before + block)[-block:]
+        assert np.max(np.abs(out)) == pytest.approx(peak, abs=1e-3)
+    finally:
+        processor.running.clear()
+        processor._frame_ready.set()
+        loop.join(5)
+
+
+def test_start_is_refused_while_the_previous_dsp_thread_hangs(processor, monkeypatch):
+    release = threading.Event()
+    processor.processor_thread = threading.Thread(target=release.wait, daemon=True)
+    processor.processor_thread.start()
+    processor.stop()  # gives up on the thread after a second
+    monkeypatch.setattr(ap.sd, "query_devices", lambda *a, **k: pytest.fail("start went on to open devices"))
+    try:
+        assert processor.start() is False
+        assert processor.running.is_set() is False
+    finally:
+        release.set()
+
+
+def test_meters_fall_silent_on_stop(processor):
+    processor._configure(48000)
+    processor.running.set()
+    processor._process_frame(sine(440, 1.0, 48000, 480))
+    assert processor.get_status()["input_rms"] > -10
+    processor.stop()
+    status = processor.get_status()
+    assert status["input_rms"] == status["output_rms"] == -120.0
+    assert status["clipping"] is False
+    assert not any(status["fft_data"])

@@ -103,9 +103,14 @@ def _normalize(b, a):
 
 # RBJ Audio EQ Cookbook biquads. Coefficients are float64: near-DC poles lose accuracy in float32.
 
+def _w0(sr, f0):
+    # A corner at or above Nyquist puts the poles outside the unit circle (8 kHz headset microphones).
+    return 2.0 * np.pi * min(max(f0, 10.0), 0.45 * sr) / sr
+
+
 def _low_shelf(sr, f0, q, gain_db):
     A = 10.0 ** (float(gain_db) / 40.0)
-    w0 = 2.0 * np.pi * f0 / sr
+    w0 = _w0(sr, f0)
     cs = np.cos(w0)
     alpha = np.sin(w0) / 2.0 * np.sqrt((A + 1.0 / A) * (1.0 / q - 1.0) + 2.0)
     sa = 2.0 * np.sqrt(A) * alpha
@@ -120,7 +125,7 @@ def _low_shelf(sr, f0, q, gain_db):
 
 def _high_shelf(sr, f0, q, gain_db):
     A = 10.0 ** (float(gain_db) / 40.0)
-    w0 = 2.0 * np.pi * f0 / sr
+    w0 = _w0(sr, f0)
     cs = np.cos(w0)
     alpha = np.sin(w0) / 2.0 * np.sqrt((A + 1.0 / A) * (1.0 / q - 1.0) + 2.0)
     sa = 2.0 * np.sqrt(A) * alpha
@@ -135,7 +140,7 @@ def _high_shelf(sr, f0, q, gain_db):
 
 def _peaking(sr, f0, q, gain_db):
     A = 10.0 ** (float(gain_db) / 40.0)
-    w0 = 2.0 * np.pi * f0 / sr
+    w0 = _w0(sr, f0)
     cs = np.cos(w0)
     alpha = np.sin(w0) / (2.0 * q)
     b = [1.0 + alpha * A, -2.0 * cs, 1.0 - alpha * A]
@@ -144,15 +149,14 @@ def _peaking(sr, f0, q, gain_db):
 
 
 def _bandpass(sr, f0, q):
-    w0 = 2.0 * np.pi * f0 / sr
+    w0 = _w0(sr, f0)
     cs = np.cos(w0)
     alpha = np.sin(w0) / (2.0 * q)
     return _normalize([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * cs, 1.0 - alpha])
 
 
 def _highpass(sr, f0, q):
-    f0 = min(max(f0, 10.0), 0.45 * sr)
-    w0 = 2.0 * np.pi * f0 / sr
+    w0 = _w0(sr, f0)
     cs = np.cos(w0)
     alpha = np.sin(w0) / (2.0 * q)
     return _normalize([(1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0],
@@ -409,6 +413,7 @@ class DynamicsCompressor:
 class NoiseGate:
     ATTACK_MS = 2.0
     HOLD_MS = 20.0
+    CLOSED_GAIN = 1e-6  # -120 dB; below it the gain would decay into subnormal numbers
 
     def __init__(self, sr=48000, block_size=480):
         self._frame_ms = 1000.0 * block_size / sr
@@ -423,7 +428,8 @@ class NoiseGate:
         self.is_open = True
         self._hold_left = 0
 
-    def process(self, data, threshold_db, release_ms):
+    def update(self, data, threshold_db, release_ms):
+        """Advance the gate by one frame of `data` and return its gain."""
         if _rms_db(data) > threshold_db:
             self._hold_left = self._hold_frames
             target = 1.0
@@ -439,7 +445,12 @@ class NoiseGate:
         else:
             alpha = math.exp(-self._frame_ms / max(release_ms, 1e-3))
         self.gain = alpha * self.gain + (1.0 - alpha) * target
-        return (data * self.gain).astype(np.float32)
+        if target == 0.0 and self.gain < self.CLOSED_GAIN:
+            self.gain = 0.0
+        return self.gain
+
+    def process(self, data, threshold_db, release_ms):
+        return (data * self.update(data, threshold_db, release_ms)).astype(np.float32)
 
 
 class Limiter:
@@ -563,6 +574,7 @@ class AudioProcessor:
         self._frame_ready = threading.Event()
         self._session = None
         self.processor_thread = None
+        self._stuck_thread = None
         self.input_stream = None
         self.output_stream = None
         self.monitor_stream = None
@@ -580,12 +592,7 @@ class AudioProcessor:
         self.torch_module = None
         self._init_deep_filter()
 
-        self.input_rms = _SILENCE_DB
-        self.output_rms = _SILENCE_DB
-        self.gate_state = False
-        self.fft_data = [0.0] * self.FFT_BINS
-        self._cpu_load = 0.0
-        self._clip_hold = 0
+        self._reset_meters()
         self._dsp_error_logged = False
         self._df_error_logged = False
 
@@ -597,10 +604,12 @@ class AudioProcessor:
         self.block_size = int(self.sr * self.FRAME_SECONDS)
         frame_ms = 1000.0 * self.block_size / self.sr
 
-        # The eco NS works on two overlapping halves, so it needs an even block. For odd
-        # blocks (e.g. 441 at 44.1 kHz) it runs on one padded sample and _eco_suppress trims.
-        hop = (self.block_size + 1) // 2
+        # Odd blocks (441 at 44.1 kHz) do not split into two hops, so hops run across frame
+        # boundaries through two FIFOs. The silence queued first covers the longest wait for a hop.
+        hop = self.block_size // 2
         self.eco_ns = SpectralSubtractedNoiseSuppression(block_size=2 * hop, hop_size=hop, sr=self.sr)
+        self._eco_in = np.zeros(0, dtype=np.float32)
+        self._eco_out = np.zeros(hop - 1 if self.block_size % 2 else 0, dtype=np.float32)
         self.eq = Equalizer3Band(sr=self.sr)
         self.gate = NoiseGate(sr=self.sr, block_size=self.block_size)
         self.compressor = DynamicsCompressor(sr=self.sr, block_size=self.block_size)
@@ -611,13 +620,19 @@ class AudioProcessor:
         self._fft_window = np.hanning(self.block_size).astype(np.float32)
         self._fft_scale = 2.0 / float(np.sum(self._fft_window))
         self._clip_hold_frames = max(1, int(round(self.CLIP_HOLD_S * 1000.0 / frame_ms)))
-        self._clip_hold = 0
-        self._cpu_load = 0.0
 
         ring_capacity = max(8 * self.block_size, 4096)
         self._input_ring = RingBuffer(ring_capacity)
         self._output_ring = RingBuffer(ring_capacity)
         self._monitor_ring = RingBuffer(ring_capacity)
+
+    def _reset_meters(self):
+        self.input_rms = _SILENCE_DB
+        self.output_rms = _SILENCE_DB
+        self.gate_state = False
+        self.fft_data = [0.0] * self.FFT_BINS
+        self._cpu_load = 0.0
+        self._clip_hold = 0
 
     def _init_deep_filter(self):
         try:
@@ -667,10 +682,12 @@ class AudioProcessor:
             self.vst_failed = False
             return
 
-        # A plugin that failed in the audio loop stays bypassed until its path changes or it is disabled.
-        if self.vst_plugin is not None and self._loaded_vst_path == vst_path:
+        # Loaded or failed, a path is tried once: settings change many times a second while a slider
+        # moves. A failed plugin stays bypassed until its path changes, it is disabled or reloaded.
+        if self._loaded_vst_path == vst_path:
             return
 
+        self._loaded_vst_path = vst_path
         self.vst_plugin = None
         self.vst_failed = False
         try:
@@ -685,12 +702,17 @@ class AudioProcessor:
             if VST3Plugin is None:
                 raise ImportError("pedalboard is not installed or VST3Plugin could not be imported.")
             self.vst_plugin = VST3Plugin(resolved)
-            self._loaded_vst_path = vst_path
             logger.info("Loaded VST3 plugin: %s", self.vst_plugin.name)
         except Exception as e:
             logger.error("Error loading VST3 plugin %s: %s", vst_path, e)
             self.vst_plugin = None
             self.vst_failed = True
+
+    def reload_vst(self):
+        """Try the configured plugin again, even if it failed before."""
+        with self._lifecycle_lock:
+            self._loaded_vst_path = ""
+            self._sync_vst(self._snapshot())
 
     def show_vst_editor(self):
         plugin = self.vst_plugin
@@ -763,6 +785,14 @@ class AudioProcessor:
         with self._lifecycle_lock:
             if self.running.is_set():
                 return True
+            stuck = self._stuck_thread
+            if stuck is not None:
+                # It still uses this object's filters and buffers, which a new session would replace.
+                stuck.join(timeout=1.0)
+                if stuck.is_alive():
+                    logger.error("Cannot start: the previous processing thread is still busy (VST3 plugin or HQ AI).")
+                    return False
+                self._stuck_thread = None
             try:
                 ok = self._start_locked()
             except Exception:
@@ -776,7 +806,7 @@ class AudioProcessor:
         cfg = self._snapshot()
         input_idx = self._find_device_idx(cfg["input_device"], is_input=True)
         output_idx = self._find_device_idx(cfg["output_device"], is_input=False)
-        monitor_idx = self._find_device_idx(cfg["monitor_device"], is_input=False)
+        monitor_idx = self._find_monitor_idx(cfg["monitor_device"]) if cfg["monitor_enabled"] else None
 
         sr = self._negotiate_sample_rate(input_idx, output_idx, monitor_idx, cfg["monitor_enabled"])
         self._configure(sr)
@@ -824,8 +854,11 @@ class AudioProcessor:
         _init_com()
         with self._lifecycle_lock:
             self.stop_monitoring()
-            monitor_idx = self._find_device_idx(device_name, is_input=False)
+            if not self.running.is_set():
+                return  # start() opens the monitor together with the other streams
+            monitor_idx = self._find_monitor_idx(device_name)
             if monitor_idx is None:
+                logger.warning("No monitor output available; choose headphones or speakers as the monitor device.")
                 return
 
             blocksize = self._stream_blocksize(self._snapshot())
@@ -881,9 +914,23 @@ class AudioProcessor:
                 thread.join(timeout=1.0)
                 if thread.is_alive():
                     logger.warning("Processing thread did not exit within 1 s.")
+                    self._stuck_thread = thread
 
+            # The last levels would otherwise stay on the dashboard as if audio were still flowing.
+            self._reset_meters()
             if was_running:
                 logger.info("Audio pipeline stopped.")
+
+    def _find_monitor_idx(self, device_name):
+        """Monitor output, never HushCore Sink: apps would receive the processed voice twice."""
+        devices = sd.query_devices()
+        if device_name:
+            idx = self._find_device_idx(device_name, is_input=False)
+        else:
+            idx = _usable_default_idx(devices, is_input=False)
+        if idx is None or not 0 <= idx < len(devices) or virtual_device.is_sink(devices[idx]["name"]):
+            return None
+        return idx
 
     def _find_device_idx(self, device_name, is_input=True):
         devices = sd.query_devices()
@@ -977,9 +1024,9 @@ class AudioProcessor:
                     out = self._process_frame(frame, cfg)
                 except Exception:
                     if not self._dsp_error_logged:
-                        logger.exception("DSP frame failed; passing audio through unprocessed.")
+                        logger.exception("DSP frame failed; passing audio through with gain only.")
                         self._dsp_error_logged = True
-                    out = frame
+                    out = self._gain_only(frame, cfg)
                 self._record_cpu(time.perf_counter() - start)
 
                 out_ring.write(out)
@@ -987,6 +1034,12 @@ class AudioProcessor:
                     mon_ring.write(out)
 
         logger.info("Audio processing thread finished.")
+
+    @staticmethod
+    def _gain_only(frame, cfg):
+        # A gain of zero is how a user mutes, so it must hold even when the DSP chain fails.
+        gain = float(cfg["input_gain"]) * float(cfg["output_gain"])
+        return np.clip(np.nan_to_num(frame * gain), -1.0, 1.0).astype(np.float32)
 
     def _record_cpu(self, elapsed):
         load = 100.0 * elapsed / (self.block_size / self.sr)
@@ -999,13 +1052,18 @@ class AudioProcessor:
         self.input_rms = _rms_db(frame)
 
         x = frame * float(cfg["input_gain"])
+        # The gate measures the level before noise suppression but acts after it. Gated silence would
+        # reset the suppressor's noise estimate, leaving it without effect for 1.5 s of every phrase.
         if cfg["gate_enabled"]:
-            x = self.gate.process(x, float(cfg["gate_threshold_db"]), float(cfg["gate_release_ms"]))
+            gate_gain = self.gate.update(x, float(cfg["gate_threshold_db"]), float(cfg["gate_release_ms"]))
         else:
             self.gate.bypass()
+            gate_gain = 1.0
         self.gate_state = self.gate.is_open
 
         x = self._run_noise_suppression(x, cfg)
+        if gate_gain != 1.0:
+            x = (x * gate_gain).astype(np.float32)
 
         # De-esser runs early so sibilance is softened before EQ and compression see it
         if cfg["deesser_enabled"]:
@@ -1058,12 +1116,14 @@ class AudioProcessor:
 
     def _eco_suppress(self, x, strength):
         hop = self.eco_ns.hop_size
+        pending = np.concatenate((self._eco_in, x))
+        whole = len(pending) // hop * hop
+        clean = [self.eco_ns.process(pending[i:i + hop], strength=strength) for i in range(0, whole, hop)]
+        self._eco_in = pending[whole:]
+        ready = np.concatenate((self._eco_out, *clean))
         n = x.shape[0]
-        if n < 2 * hop:
-            x = np.concatenate((x, np.zeros(2 * hop - n, dtype=np.float32)))
-        first = self.eco_ns.process(x[:hop], strength=strength)
-        second = self.eco_ns.process(x[hop:2 * hop], strength=strength)
-        return np.concatenate((first, second))[:n]
+        self._eco_out = ready[n:]
+        return ready[:n]
 
     def _run_vst(self, x, cfg):
         plugin = self.vst_plugin

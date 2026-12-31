@@ -134,16 +134,23 @@ def _clean_values(values):
     return cleaned
 
 
-def _read_user_presets():
+class PresetsUnreadableError(OSError):
+    """The presets file exists but cannot be used, so it must not be overwritten."""
+
+
+def _read_user_presets(*, strict=False):
+    """Stored presets. A damaged file reads as empty, or raises when `strict` (before a rewrite)."""
     if not os.path.exists(USER_PRESETS_FILE):
         return {}
     try:
         with open(USER_PRESETS_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
-    except Exception as e:
+        if not isinstance(raw, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
+        if strict:
+            raise PresetsUnreadableError(f"{USER_PRESETS_FILE} is damaged or unreadable: {e}") from e
         logger.error("Could not read user presets, ignoring them: %s", e)
-        return {}
-    if not isinstance(raw, dict):
         return {}
 
     presets = {}
@@ -174,7 +181,7 @@ def find_preset(name):
 
 def save_user_preset(name, values):
     with _lock:
-        presets = _read_user_presets()
+        presets = _read_user_presets(strict=True)
         presets[name] = _clean_values(values)
         atomic_write_json(USER_PRESETS_FILE, presets)
         return presets[name]
@@ -182,7 +189,7 @@ def save_user_preset(name, values):
 
 def delete_user_preset(name):
     with _lock:
-        presets = _read_user_presets()
+        presets = _read_user_presets(strict=True)
         if name not in presets:
             return False
         del presets[name]

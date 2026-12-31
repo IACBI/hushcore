@@ -9,6 +9,7 @@ import atexit
 import json
 import logging
 import math
+import queue
 import subprocess
 import sys
 import threading
@@ -25,6 +26,8 @@ DEVICES_TIMEOUT_S = 2.0
 STATUS_STALE_S = 1.0
 QUIT_GRACE_S = 1.0
 TERMINATE_GRACE_S = 1.0
+# Commands waiting for an engine that stopped reading its stdin. A healthy engine keeps this near zero.
+COMMAND_QUEUE_LIMIT = 256
 
 SILENCE_DB = -120.0
 FFT_BINS = 64
@@ -93,6 +96,56 @@ def list_sounddevice_devices():
     return {"inputs": input_devs, "outputs": output_devs}
 
 
+class _CommandWriter:
+    """Writes command lines to one engine process from a thread of its own.
+
+    A pipe write blocks for as long as the child does not read, so callers only queue: a hung
+    engine can then never block a request thread or keep shutdown from terminating it.
+    """
+
+    def __init__(self, proc):
+        self._proc = proc
+        self._lines = queue.Queue(maxsize=COMMAND_QUEUE_LIMIT)
+        self._broken = False
+        threading.Thread(target=self._run, name="hushcore-engine-writer", daemon=True).start()
+
+    def send(self, command):
+        """Queue one command. False when the pipe is closed or the engine stopped reading."""
+        if self._broken:
+            return False
+        try:
+            self._lines.put_nowait(json.dumps(command, separators=(",", ":")) + "\n")
+        except queue.Full:
+            logger.warning("Native engine is not reading commands; dropped %s", command.get("cmd"))
+            return False
+        return True
+
+    def close(self):
+        """Close stdin once everything queued so far has been written."""
+        try:
+            self._lines.put_nowait(None)
+        except queue.Full:
+            self._broken = True  # the writer is stuck; terminating the process releases it
+
+    def _run(self):
+        stdin = self._proc.stdin
+        try:
+            while not self._broken:
+                line = self._lines.get()
+                if line is None:
+                    break
+                stdin.write(line)
+                stdin.flush()
+        except (OSError, ValueError) as e:
+            self._broken = True
+            logger.warning("Could not write to native engine: %s", e)
+        finally:
+            try:
+                stdin.close()
+            except (OSError, ValueError):
+                pass
+
+
 class _RunningView:
     """Answers is_set() the way threading.Event does, for code that reads processor.running."""
 
@@ -115,13 +168,13 @@ class NativeEngineClient:
         self._start_timeout = start_timeout
         self._start_error_grace = start_error_grace
 
-        # _op_lock serializes start/stop/shutdown. _write_lock keeps command lines whole.
+        # _op_lock serializes start/stop/shutdown.
         # _cond guards the state below and wakes waiters when the reader thread sees an event.
         self._op_lock = threading.RLock()
-        self._write_lock = threading.Lock()
         self._cond = threading.Condition()
 
         self._proc = None
+        self._writer = None
         self._eof = False
         self._running = False
         self._start_result = None
@@ -140,7 +193,6 @@ class NativeEngineClient:
         self._virtual_device = None
 
         self.running = _RunningView(self)
-        atexit.register(self.shutdown)
 
     # ----- public surface shared with AudioProcessor -------------------------------------
 
@@ -176,7 +228,7 @@ class NativeEngineClient:
                 return
             with self._cond:
                 self._cond.wait_for(
-                    lambda: self._stop_count != count or self._proc is not proc,
+                    lambda: self._stop_count != count or self._proc is not proc or self._eof,
                     timeout=STOP_TIMEOUT_S,
                 )
                 confirmed = self._stop_count != count
@@ -217,8 +269,9 @@ class NativeEngineClient:
     def get_status(self):
         with self._cond:
             running = self._is_running_locked()
-            status = dict(self._status or {})
-            started = dict(self._started or {})
+            # Levels of a stopped engine are history, not a signal; report silence instead.
+            status = dict(self._status or {}) if running and not self._reconnecting else {}
+            started = dict(self._started or {}) if running else {}
             xruns = self._xruns
             notice = self._engine_notice
             reconnecting = self._reconnecting and running
@@ -269,6 +322,7 @@ class NativeEngineClient:
     def shutdown(self):
         with self._op_lock:
             self._teardown()
+        atexit.unregister(self.shutdown)
 
     # ----- process lifecycle -------------------------------------------------------------
 
@@ -352,8 +406,14 @@ class NativeEngineClient:
             logger.warning("Could not launch native engine %s: %s", self._command[0], e)
             return False
 
+        # Registered per process and removed in shutdown(), so a replaced client can be collected.
+        atexit.unregister(self.shutdown)
+        atexit.register(self.shutdown)
+
+        writer = _CommandWriter(proc)
         with self._cond:
             self._proc = proc
+            self._writer = writer
             self._eof = False
             self._running = False
             self._reconnecting = False
@@ -374,17 +434,19 @@ class NativeEngineClient:
     def _teardown(self):
         with self._cond:
             proc, self._proc = self._proc, None
+            writer, self._writer = self._writer, None
             self._running = False
             self._reconnecting = False
             self._reconnect_reason = None
             self._cond.notify_all()
         if proc is not None:
-            self._quit_process(proc)
+            self._quit_process(proc, writer)
 
-    def _quit_process(self, proc):
+    @staticmethod
+    def _quit_process(proc, writer):
         if proc.poll() is None:
-            self._write(proc, {"cmd": "quit"})
-        self._close_stdin(proc)
+            writer.send({"cmd": "quit"})
+        writer.close()
         try:
             proc.wait(timeout=QUIT_GRACE_S)
             return
@@ -408,32 +470,12 @@ class NativeEngineClient:
         except (OSError, subprocess.TimeoutExpired):
             logger.error("Native engine process could not be stopped")
 
-    @staticmethod
-    def _close_stdin(proc):
-        try:
-            proc.stdin.close()
-        except (OSError, ValueError):
-            pass
-
     # ----- commands ----------------------------------------------------------------------
 
     def _send(self, command):
         with self._cond:
-            proc = self._proc
-        if proc is None:
-            return False
-        return self._write(proc, command)
-
-    def _write(self, proc, command):
-        line = json.dumps(command, separators=(",", ":")) + "\n"
-        try:
-            with self._write_lock:
-                proc.stdin.write(line)
-                proc.stdin.flush()
-            return True
-        except (OSError, ValueError) as e:
-            logger.warning("Could not send %s to native engine: %s", command.get("cmd"), e)
-            return False
+            writer = self._writer
+        return writer is not None and writer.send(command)
 
     def _engine_devices(self):
         with self._op_lock:
@@ -451,6 +493,8 @@ class NativeEngineClient:
         return {
             "inputs": _ui_devices(reply.get("inputs"), is_input=True),
             "outputs": _ui_devices(reply.get("outputs"), is_input=False),
+            # Part of the same reply, so callers need not enumerate the devices again to get it.
+            "virtual_device": reply.get("virtual_device"),
         }
 
     # ----- reader thread -----------------------------------------------------------------

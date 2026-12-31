@@ -5,9 +5,11 @@ import logging
 import os
 import pathlib
 import re
+import socket
 import sys
 import tempfile
 import threading
+import time
 import types
 
 import pytest
@@ -24,7 +26,7 @@ STATUS_KEYS = {
     "latency_ms", "cpu_load", "clipping",
 }
 # The WebSocket frame adds the active engine name, its xrun count and the reconnect state to the engine's status.
-WS_KEYS = STATUS_KEYS | {"engine", "xruns", "engine_mode", "engine_notice", "reconnecting", "reconnect_reason"}
+WS_KEYS = STATUS_KEYS | {"engine", "xruns", "engine_mode", "engine_notice", "reconnecting", "reconnect_reason", "save_failed"}
 
 FAKE_ENGINE = os.path.join(BACKEND_DIR, "tests", "fake_engine.py")
 
@@ -69,6 +71,9 @@ class FakeAudioProcessor:
     def stop_monitoring(self):
         self.calls.append("stop_monitoring")
 
+    def show_vst_editor(self):
+        self.vst_plugin.show_editor()
+
 
 _fake_module = types.ModuleType("audio_processor")
 _fake_module.AudioProcessor = FakeAudioProcessor
@@ -97,7 +102,9 @@ def app_env(tmp_path, monkeypatch):
     module = importlib.reload(main_module)
     # Reload resets ALLOWED_HOSTS; TestClient always sends Host: testserver
     module.ALLOWED_HOSTS.add("testserver")
-    return module
+    yield module
+    # A delayed write must not outlive the temporary SETTINGS_FILE and reach the real one.
+    module.settings_saver.flush()
 
 
 @pytest.fixture
@@ -176,10 +183,19 @@ def test_bad_enum_rejected_and_valid_enum_accepted(api):
     assert api.post("/api/settings", json={"key": "buffer_size", "value": "1024"}).status_code == 400
 
 
-def test_device_change_restarts_engine(api, app_env):
+def test_device_change_restarts_a_running_engine(api, app_env):
+    assert api.post("/api/start").status_code == 200
+    app_env.processor.calls.clear()
     resp = api.post("/api/settings", json={"key": "input_device", "value": "Mic"})
     assert resp.status_code == 200
     assert app_env.processor.calls == ["stop", "update_settings", "start"]
+
+
+@pytest.mark.parametrize("key", ["input_device", "output_device"])
+def test_device_change_while_stopped_does_not_open_the_microphone(api, app_env, key):
+    assert api.post("/api/settings", json={"key": key, "value": "Device"}).status_code == 200
+    assert app_env.processor.calls == ["update_settings"]
+    assert app_env.processor.running.is_set() is False
 
 
 def test_preset_apply_does_not_restart_engine(api, app_env):
@@ -420,9 +436,11 @@ def test_engine_switch_while_stopped_and_websocket_reports_engine(native_api, ap
 
 def test_native_start_failure_falls_back_to_python(native_api, api, app_env, caplog):
     assert api.post("/api/engine", json={"engine": "native"}).json()["active"] == "native"
+    assert api.post("/api/start").status_code == 200
     with caplog.at_level(logging.WARNING):
         resp = api.post("/api/settings", json={"key": "input_device", "value": "__error__"})
     assert resp.status_code == 200
+    assert resp.json()["warning"] is None  # the Python engine took over, so audio still runs
     assert api.get("/api/engine").json()["active"] == "python"
     assert "falling back to the Python engine" in caplog.text
 
@@ -601,6 +619,12 @@ def test_built_dashboard_loads_under_the_csp(app_env):
     csp = resp.headers["content-security-policy"]
     nonce = re.search(r"'nonce-([A-Za-z0-9_-]+)'", csp).group(1)
 
+    # The dashboard works offline and sends nothing to third parties.
+    assert "unsafe-inline" not in csp
+    assert "https:" not in csp
+    assert not re.search(r"<[^>]+\sstyle=", resp.text)
+    assert not re.search(r'<(?:script|link)[^>]+(?:src|href)="(?:https?:)?//', resp.text)
+
     # Every inline script in the page must carry the nonce; external scripts come from 'self'.
     for tag in re.findall(r"<script\b[^>]*>", resp.text):
         if " src=" not in tag:
@@ -624,3 +648,225 @@ def test_unauthenticated_websockets_are_capped_with_1013(app_env):
             with client.websocket_connect("/ws") as ws:
                 ws.receive_text()
         assert excinfo.value.code == 1013
+
+
+def _auth(ws, app_env):
+    ws.send_text(_auth_message(app_env.API_KEY))
+    assert json.loads(ws.receive_text()) == {"action": "auth_ok"}
+
+
+def _setting_result(ws, message_id):
+    for _ in range(500):
+        frame = json.loads(ws.receive_text())
+        if frame.get("action") == "setting_result" and frame["id"] == message_id:
+            return frame
+    raise AssertionError("no reply")
+
+
+def test_websocket_setting_with_an_id_is_acknowledged(api, app_env):
+    with api.websocket_connect("/ws") as ws:
+        _auth(ws, app_env)
+        ws.send_text(json.dumps({"action": "update_setting", "id": 7, "key": "input_gain", "value": 1.5}))
+        assert _setting_result(ws, 7) == {
+            "action": "setting_result", "id": 7, "key": "input_gain", "ok": True, "error": None, "warning": None,
+        }
+        assert app_env.settings["input_gain"] == 1.5
+        ws.send_text(json.dumps({"action": "update_setting", "id": 8, "key": "ns_mode", "value": "loud"}))
+        reply = _setting_result(ws, 8)
+    assert reply["ok"] is False
+    assert "ns_mode" in reply["error"]
+
+
+def test_websocket_settings_are_saved_once_for_a_burst(api, app_env, monkeypatch):
+    writes = []
+    monkeypatch.setattr(app_env, "save_settings", lambda data: writes.append(data["input_gain"]) or True)
+    monkeypatch.setattr(app_env._SettingsSaver, "DELAY_S", 60.0)
+    with api.websocket_connect("/ws") as ws:
+        _auth(ws, app_env)
+        for i in range(20):
+            ws.send_text(json.dumps({"action": "update_setting", "id": i, "key": "input_gain", "value": i / 10}))
+        _setting_result(ws, 19)
+    assert writes == []
+    app_env.settings_saver.flush()
+    assert writes == [1.9]
+    app_env.settings_saver.flush()
+    assert writes == [1.9]
+
+
+def test_delayed_save_reaches_the_file(app_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_env._SettingsSaver, "DELAY_S", 0.01)
+    assert app_env.apply_setting("input_gain", 1.25, defer_save=True).ok
+    for _ in range(500):
+        if (tmp_path / "settings.json").exists():
+            break
+        time.sleep(0.01)
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["input_gain"] == 1.25
+
+
+def test_failed_settings_write_is_reported(api, app_env, monkeypatch):
+    monkeypatch.setattr(app_env, "save_settings", lambda data: False)
+    resp = api.post("/api/settings", json={"key": "input_gain", "value": 1.5})
+    assert resp.status_code == 200
+    assert resp.json()["warning"] == app_env.SAVE_FAILED
+    assert app_env.settings["input_gain"] == 1.5
+
+
+def test_failed_delayed_write_shows_in_the_metrics_and_is_retried(app_env, monkeypatch):
+    results = [False, True]
+    monkeypatch.setattr(app_env, "save_settings", lambda data: results.pop(0))
+    assert app_env.apply_setting("input_gain", 1.5, defer_save=True).warning is None
+    app_env.settings_saver.flush()
+    assert app_env.build_metrics()["save_failed"] is True
+    app_env.settings_saver.flush()  # nothing changed since, but the last write failed
+    assert app_env.build_metrics()["save_failed"] is False
+    assert results == []
+
+
+def test_enabling_vst_reaches_python_when_it_already_runs_as_the_fallback(native_api, api, app_env, monkeypatch):
+    monkeypatch.setattr(app_env, "_native_command", lambda: [sys.executable, "-c", "raise SystemExit(3)"])
+    app_env.engine_mode = "auto"
+    app_env.processor = app_env._create_engine("native")
+    assert api.post("/api/start").status_code == 200
+    python = app_env.processor
+    assert app_env._engine_name(python) == "python"
+    python.calls.clear()
+    assert api.post("/api/settings", json={"key": "vst_enabled", "value": True}).status_code == 200
+    assert app_env.processor is python
+    assert "update_settings" in python.calls
+
+
+def test_auto_mode_stays_native_when_the_hq_ai_model_does_not_load(native_api, api, app_env, monkeypatch):
+    # Installed, but FakeAudioProcessor.df_available is False: the model could not be loaded.
+    monkeypatch.setattr(app_env.importlib.util, "find_spec", lambda name: object())
+    app_env.engine_mode = "auto"
+    app_env._python_engine = None
+    app_env.processor = app_env._create_engine("native")
+    assert api.post("/api/settings", json={"key": "ns_mode", "value": "high"}).status_code == 200
+    assert app_env._engine_name(app_env.processor) == "native"
+
+
+def test_exit_does_not_wait_for_a_hung_start(app_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_env, "EXIT_TIMEOUT_S", 0.2)
+    release = threading.Event()
+    held = threading.Event()
+
+    def hang():
+        with app_env.settings_lock:
+            app_env.settings["input_gain"] = 1.75
+            held.set()
+            release.wait(30)
+
+    threading.Thread(target=hang, daemon=True).start()
+    assert held.wait(5)
+    try:
+        started = time.monotonic()
+        assert app_env._shut_down_audio() is False
+        assert time.monotonic() - started < 5
+        saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert saved["input_gain"] == 1.75
+    finally:
+        release.set()
+
+
+def test_exit_saves_and_stops_the_engine(api, app_env, tmp_path):
+    api.post("/api/start")
+    assert app_env.apply_setting("input_gain", 1.25, defer_save=True).ok
+    assert app_env._shut_down_audio() is True
+    assert not app_env.processor.running.is_set()
+    assert json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["input_gain"] == 1.25
+
+
+def test_failed_restart_is_reported(api, app_env, monkeypatch):
+    assert api.post("/api/start").status_code == 200
+    monkeypatch.setattr(app_env.processor, "start", lambda: False)
+    resp = api.post("/api/settings", json={"key": "output_device", "value": "Speakers"})
+    assert resp.status_code == 200
+    assert resp.json()["warning"] == app_env.RESTART_FAILED
+
+
+def test_websocket_closed_before_auth_releases_its_slot(app_env):
+    client = TestClient(app_env.app)
+    for _ in range(app_env.WS_UNAUTHENTICATED_LIMIT + 1):
+        with client.websocket_connect("/ws"):
+            pass
+    assert app_env._ws_unauthenticated == 0
+
+
+def test_dev_server_origin_cannot_read_the_dashboard_key(app_env):
+    anon = TestClient(app_env.app)
+    assert anon.get("/", headers={"Origin": "http://localhost:3000"}).status_code == 403
+
+
+def test_native_engine_works_without_the_python_engine(native_api, api, app_env, monkeypatch):
+    assert api.post("/api/engine", json={"engine": "native"}).json()["active"] == "native"
+    monkeypatch.setattr(app_env, "_python_engine", None)
+    monkeypatch.setitem(sys.modules, "audio_processor", None)  # import raises ImportError
+    assert api.post("/api/start").status_code == 200
+
+    resp = api.post("/api/settings", json={"key": "vst_enabled", "value": True})
+    assert resp.status_code == 400
+    assert "not available" in resp.json()["detail"]
+    assert app_env.settings["vst_enabled"] is False
+    assert app_env.processor.is_running() is True
+
+    assert api.post("/api/engine", json={"engine": "python"}).status_code == 503
+    body = api.get("/api/engine").json()
+    assert (body["active"], body["mode"]) == ("native", "native")
+
+
+def test_auto_mode_uses_python_for_hq_ai_only_when_it_is_installed(native_api, api, app_env, monkeypatch):
+    assert api.post("/api/engine", json={"engine": "auto"}).json()["active"] == "native"
+    monkeypatch.setattr(app_env, "_hq_ai_available", lambda: False)
+    api.post("/api/settings", json={"key": "ns_mode", "value": "high"})
+    assert api.get("/api/engine").json()["active"] == "native"
+
+    api.post("/api/settings", json={"key": "ns_mode", "value": "eco"})
+    monkeypatch.setattr(app_env, "_hq_ai_available", lambda: True)
+    api.post("/api/settings", json={"key": "ns_mode", "value": "high"})
+    assert api.get("/api/engine").json()["active"] == "python"
+    # An explicit choice of the native engine wins; it runs Eco DSP instead.
+    assert api.post("/api/engine", json={"engine": "native"}).json()["active"] == "native"
+
+
+def test_stop_waits_for_an_engine_switch(api, app_env):
+    stopped = threading.Event()
+    with app_env.settings_lock:
+        threading.Thread(target=lambda: (api.post("/api/stop"), stopped.set()), daemon=True).start()
+        assert not stopped.wait(0.3)
+        assert "stop" not in app_env.processor.calls
+    assert stopped.wait(5)
+    assert "stop" in app_env.processor.calls
+
+
+def test_vst_load_state_is_part_of_the_settings_reply(api, app_env):
+    app_env.processor.vst_failed = True
+    resp = api.post("/api/settings", json={"key": "vst_path", "value": "C:/plugin.vst3"})
+    assert resp.json()["vst"] == {"loaded": False, "failed": True}
+
+
+def test_loading_the_same_vst_path_again_retries_it(api, app_env):
+    reloads = []
+    app_env.processor.reload_vst = lambda: reloads.append(1)
+    api.post("/api/settings", json={"key": "vst_path", "value": "C:/plugin.vst3"})
+    assert reloads == []
+    api.post("/api/settings", json={"key": "vst_path", "value": "C:/plugin.vst3"})
+    assert reloads == [1]
+
+
+def test_damaged_presets_file_is_never_overwritten(api, tmp_path):
+    damaged = '{"My voice": {"input_gain": 1.5}'
+    (tmp_path / "user_presets.json").write_text(damaged, encoding="utf-8")
+    assert api.get("/api/presets").json()["user"] == {}
+    save = api.post("/api/presets", json={"name": "Other"})
+    assert save.status_code == 500
+    assert "damaged" in save.json()["detail"]
+    assert api.delete("/api/presets/Other").status_code == 500
+    assert (tmp_path / "user_presets.json").read_text(encoding="utf-8") == damaged
+
+
+def test_start_server_reports_a_port_in_use(app_env, monkeypatch):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        monkeypatch.setattr(app_env, "PORT", taken.getsockname()[1])
+        assert app_env._start_server() is None
