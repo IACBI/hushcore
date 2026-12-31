@@ -48,6 +48,17 @@ The gate measures the microphone before the noise suppressor, so its threshold r
 input meter shows at unity gain, but it mutes after it. Gated silence in front of the suppressor would reset
 its noise estimate and leave the start of every phrase unsuppressed.
 
+Gains that change from block to block (input, output, gate, compressor, limiter) move to their new value
+inside the block, because a step at a block edge is audible as a click. The limiter reaches the gain it needs
+by the first sample that would pass its ceiling, so it needs no look-ahead delay.
+
+HQ AI (`backend/deepfilter.py`) runs DeepFilterNet one 10 ms frame at a time and keeps the network's memory
+between frames; the library's own `enhance()` starts from an empty memory on every call and is meant for
+whole recordings. The network looks ahead three frames, so its output is 30 ms late, and the gate waits the
+same time before it closes. VST3 plug-ins also keep their state between frames. A plug-in that refuses mono
+gets the voice on both channels, and its two outputs are averaged. The plug-in framework ties loading, resetting
+and editors to the first thread that used it, so one thread that lives as long as the backend does all three.
+
 ## Backend and dashboard
 
 The backend picks the engine. In `auto` it runs the native one, and the Python one while a VST3 plug-in is
@@ -135,7 +146,10 @@ hardware or a signed build.
 **B. Engine core and backends**
 1. `cargo test` passes on Windows *(local + CI)*, Linux *(Docker + CI)*, macOS *(CI)*.
 2. `cargo build --release` produces `hushcore-engine` on all three *(CI)*.
-3. The DSP golden tests are byte-for-byte unchanged.
+3. The Rust DSP matches the Python reference within the tolerance in `engine/tests/golden/manifest.json`. The
+   reference files change only when both engines change on purpose, and the changelog says why. (They used to
+   be frozen byte for byte. That protected the port from Python, but it also ruled out fixing a flaw the two
+   engines shared, such as the gain steps.)
 4. `hushcore-engine selftest 10` runs on Windows and Linux (Docker with PipeWire) with
    `xruns` = 0 in steady state after the first second.
 5. A device failure triggers `reconnecting` then `started` again without backend involvement

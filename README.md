@@ -45,7 +45,7 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, and Linux: `hushcore-engine-<tag>-linux-x64.zip`. Both contain `hushcore-engine`; put it at `backend/bin/hushcore-engine`.
 
   The release binaries are not signed or notarized yet (see [docs/SIGNING.md](docs/SIGNING.md)).
-- Optional, for HQ AI: PyTorch and DeepFilterNet, which is a large download. HQ AI runs only at 48 kHz; at other sample rates it uses Eco DSP.
+- Optional, for HQ AI: Python 3.10 or 3.11 (DeepFilterNet has no packages for newer versions), PyTorch and DeepFilterNet, which is a large download. HQ AI runs only at 48 kHz; at other sample rates it uses Eco DSP.
 
 ### Installation
 
@@ -98,15 +98,15 @@ Physical mic -> HushCore -> HushCore Sink
 
 If a device disappears while the engine runs, the dashboard shows **Reconnecting to the audio device...** and the engine reopens the devices as soon as they are back.
 
-**Noise suppression.** Eco DSP is always available. HQ AI needs DeepFilterNet, the Python engine and a 48 kHz sample rate. With the audio engine on **Auto**, HushCore switches to the Python engine for it; if you force **Native**, or DeepFilterNet is missing or fails, Eco DSP is used instead. The **HQ AI** readout shows whether it is active.
+**Noise suppression.** Eco DSP is always available. HQ AI needs DeepFilterNet, the Python engine and a 48 kHz sample rate. With the audio engine on **Auto**, HushCore switches to the Python engine for it; if you force **Native**, or DeepFilterNet is missing or fails, Eco DSP is used instead. The **HQ AI** readout shows whether it is active. It adds 30 ms of latency and needs a fast processor: a Core i5-11400H spends about 7 ms of every 10 ms on it. If the **CPU** readout stays near 100 %, use Eco DSP.
 
-**Signal chain.** input gain, noise gate, noise suppression, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
+**Signal chain.** input gain, noise suppression, noise gate, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
 
 **Presets.** Apply **Bypass**, **Clean voice**, **Gaming** or **Broadcaster** from the Easy view. To save the current DSP settings, type a name and click **Save preset**. Names are 1 to 32 letters, digits, spaces, `-` or `_`, and cannot reuse a built-in name. Saved presets hold DSP settings only; applying one leaves devices, gains, buffer size and the VST3 path unchanged.
 
-**VST3.** In the **VST3** tab of the Advanced view, enter the path to a `.vst3` file, click **Load**, turn the plugin on and use **Open plugin editor**. If a plugin fails, HushCore bypasses it until its path changes or it is disabled.
+**VST3.** In the **VST3** tab of the Advanced view, enter the path to a `.vst3` file or bundle folder, click **Load**, turn the plugin on and use **Open plugin editor**. If a plugin fails, HushCore bypasses it until its path changes or it is disabled. Files that contain several plugins are not supported.
 
-**Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the audio stream latency) and CPU load as a share of that frame's time budget. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
+**Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the latency of the audio streams, HQ AI and the VST3 plugin) and CPU load as a share of that frame's time budget. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
 
 **Tray icon.** Right-click the HushCore icon in the notification area to open the dashboard, start or stop the audio engine, or exit.
 
@@ -187,7 +187,7 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, Linux: `hushcore-engine-<tag>-linux-x64.zip`. İkisinde de `hushcore-engine` bulunur; `backend/bin/hushcore-engine` olarak koyun.
 
   Sürüm ikilileri henüz imzalanmış ya da notarize edilmiş değildir (bkz. [docs/SIGNING.md](docs/SIGNING.md)).
-- İsteğe bağlı HQ AI için PyTorch ve DeepFilterNet; büyük bir indirmedir. HQ AI yalnızca 48 kHz'de çalışır, diğer örnekleme hızlarında Eco DSP kullanılır.
+- İsteğe bağlı HQ AI için Python 3.10 veya 3.11 (DeepFilterNet'in daha yeni sürümler için paketi yok), PyTorch ve DeepFilterNet; büyük bir indirmedir. HQ AI yalnızca 48 kHz'de çalışır, diğer örnekleme hızlarında Eco DSP kullanılır.
 
 ### Kurulum
 
@@ -240,15 +240,15 @@ Physical mic -> HushCore -> HushCore Sink
 
 Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio device...** yazısını gösterir ve aygıt geri geldiğinde motor ona yeniden bağlanır.
 
-**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI için DeepFilterNet, Python motoru ve 48 kHz örnekleme hızı gerekir. Ses motoru **Auto** ayarındaysa HushCore bunun için Python motoruna kendisi geçer. **Native** seçerseniz ya da DeepFilterNet yoksa veya hata verirse yerine Eco DSP çalışır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz.
+**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI için DeepFilterNet, Python motoru ve 48 kHz örnekleme hızı gerekir. Ses motoru **Auto** ayarındaysa HushCore bunun için Python motoruna kendisi geçer. **Native** seçerseniz ya da DeepFilterNet yoksa veya hata verirse yerine Eco DSP çalışır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. 30 ms gecikme ekler ve hızlı bir işlemci ister: Core i5-11400H her 10 ms'nin yaklaşık 7 ms'sini buna harcar. **CPU** göstergesi %100'e yakın kalıyorsa Eco DSP kullanın.
 
-**Sinyal zinciri.** Giriş kazancı, gate, gürültü engelleme, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
+**Sinyal zinciri.** Giriş kazancı, gürültü engelleme, gate, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
 
 **Hazır ayarlar.** Easy görünümündeki **Bypass**, **Clean voice**, **Gaming** veya **Broadcaster** ayarlarından birini uygulayın. Mevcut DSP ayarlarını kaydetmek için bir ad yazıp **Save preset** düğmesine tıklayın. Adlar 1 ile 32 karakter arasında olmalı; harf, rakam, boşluk, `-` veya `_` içerebilir ve yerleşik bir adı kullanamaz. Kaydedilen ayarlar yalnızca DSP değerlerini tutar; bir ön ayar uygulandığında aygıtlar, kazançlar, tampon boyutu ve VST3 yolu değişmez.
 
-**VST3.** Advanced görünümünün **VST3** sekmesinde bir `.vst3` dosyasının yolunu girin, **Load** düğmesine tıklayın, eklentiyi açın ve **Open plugin editor** ile eklentinin editörünü açın. Eklenti hata verirse, yolu değişene ya da eklenti devre dışı bırakılana kadar atlanır.
+**VST3.** Advanced görünümünün **VST3** sekmesinde bir `.vst3` dosyasının ya da paket klasörünün yolunu girin, **Load** düğmesine tıklayın, eklentiyi açın ve **Open plugin editor** ile eklentinin editörünü açın. Eklenti hata verirse, yolu değişene ya da eklenti devre dışı bırakılana kadar atlanır. İçinde birden çok eklenti olan dosyalar desteklenmez.
 
-**Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışının gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
+**Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışlarının, HQ AI'ın ve VST3 eklentisinin gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
 
 **Tepsi simgesi.** Bildirim alanındaki HushCore simgesine sağ tıklayarak paneli açabilir, ses motorunu başlatabilir ya da durdurabilir veya uygulamadan çıkabilirsiniz.
 

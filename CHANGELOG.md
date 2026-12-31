@@ -14,13 +14,20 @@ All notable changes to HushCore are listed here, newest first. The format follow
 - The dashboard says when a setting was refused or could not be saved, and shows the value that is really in use.
 - HQ AI now runs with the audio engine on **Auto**: HushCore switches to the Python engine for it. Before, the
   native engine kept running and silently used Eco DSP.
+- VST3 plug-ins that only take stereo work, and on Windows the path may be a bundle folder.
+- CI runs HQ AI with its real network, so a PyTorch release that breaks it is noticed.
 - CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests
   against the built dashboard.
 
 ### Changed
 
 - **Input gain is applied once in the native engine.** It was applied twice, so a gain of 2.0 raised the level
-  by 12 dB instead of 6 dB. If you had set a gain other than 1.0, set it again.
+  by 12 dB instead of 6 dB. If you had set another gain, the dashboard asks once whether to raise it to the
+  loudness you were used to.
+- Input gain, output gain, gate, compressor and limiter change smoothly within a block instead of in steps at
+  its edges, which could click. The DSP reference files for the last three changed with it.
+- HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions. The launchers now
+  say so instead of failing during the installation.
 - **The noise gate acts after noise suppression** in both engines and still listens to the microphone before it.
   Gated silence used to reset the suppressor's noise estimate, so the first 1.5 s of every phrase stayed noisy.
 - Settings are written to disk at most every 0.5 s while a slider moves, instead of once per step.
@@ -34,6 +41,16 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ### Fixed
 
+- **HQ AI did not load** with current PyTorch releases, and HushCore used Eco DSP without saying why. When it did
+  load, the network forgot everything after each 10 ms frame and made speech worse. It now matches the quality
+  of processing the whole recording, with 30 ms of extra latency.
+- **VST3 plug-ins were reset every 10 ms**, which cut off echoes and reverbs and made compressors start over.
+  Loading a second plug-in or opening an editor also failed once HushCore had been idle for a while, and a
+  plug-in that returned invalid values could silence the voice until a restart.
+- **Python engine:** its processing thread now has the Windows audio priority, as in the native engine. Other
+  programs could delay HQ AI enough to cause dropouts.
+- **Python engine:** switching the noise suppression mode no longer clicks, and an invalid sample from the
+  microphone no longer silences what follows.
 - **Engine:** EQ, de-esser and exciter filters became unstable on microphones that run at 8 to 16 kHz.
 - **Engine:** devices with more than two channels, or 24- and 32-bit exclusive formats, are requested in the
   extensible format that Windows requires.
