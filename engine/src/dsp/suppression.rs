@@ -15,8 +15,7 @@ pub struct Suppression {
     hq: Option<HqSuppressor>,
     /// Whether HQ AI is heard. `None` until the first block.
     on_hq: Option<bool>,
-    /// While changing over: how many samples the suppressor that is not heard yet has had.
-    warm_up: Option<usize>,
+    change: Option<Change>,
     other: [f32; FRAME],
 }
 
@@ -29,13 +28,25 @@ pub struct Choice {
     pub eco_strength: f64,
 }
 
+/// Changing over to the other suppressor.
+#[derive(Clone, Copy)]
+struct Change {
+    /// Samples the new suppressor has had.
+    had: usize,
+    /// Samples it gets before the fade to it starts.
+    unheard: usize,
+}
+
+/// Eco DSP needs 0.3 s to learn the noise. HQ AI, and so any change, exists only at 48 kHz.
+const ECO_WARM_UP: usize = 14_400;
+
 impl Suppression {
     pub fn new(sr: f64, planner: &mut RealFftPlanner<f32>) -> Self {
         Self {
             eco: NoiseSuppressor::new(sr, planner),
             hq: (sr == SAMPLE_RATE).then(|| HqSuppressor::later(planner)),
             on_hq: None,
-            warm_up: None,
+            change: None,
             other: [0.0; FRAME],
         }
     }
@@ -49,62 +60,68 @@ impl Suppression {
     }
 
     /// Does the slow part of the work. Call it when the output of `process` has been passed on.
-    pub fn finish(&mut self) {
-        if let Some(hq) = &mut self.hq {
-            hq.finish();
-        }
+    /// Returns whether there was any.
+    pub fn finish(&mut self) -> bool {
+        self.hq.as_mut().is_some_and(HqSuppressor::finish)
     }
 
     /// Suppresses noise in `data`, then applies the gain that `gate` decided from the same block.
     pub fn process(&mut self, data: &mut [f32], choice: Choice, gate: &mut NoiseGate) {
         let want_hq = choice.hq && self.hq.is_some();
         let on_hq = self.on_hq.get_or_insert(want_hq);
-        match self.warm_up {
+        match self.change {
             // The suppressor that comes in runs unheard until its first audio is through.
             None if want_hq != *on_hq => {
-                if let (true, Some(hq)) = (want_hq, &mut self.hq) {
-                    hq.reset();
-                }
-                self.warm_up = Some(0);
+                let unheard = match &mut self.hq {
+                    Some(hq) if want_hq => {
+                        hq.reset();
+                        hq.pad_for(data.len());
+                        hq.latency_samples()
+                    }
+                    _ if choice.eco_strength > 0.0 => ECO_WARM_UP,
+                    _ => LATENCY_SAMPLES,
+                };
+                self.change = Some(Change { had: 0, unheard });
             }
             // Back again before anything was heard. Later than that the fade finishes first.
-            Some(0..=LATENCY_SAMPLES) if want_hq == *on_hq => self.warm_up = None,
+            Some(change) if want_hq == *on_hq && change.had <= change.unheard => self.change = None,
             _ => {}
+        }
+        if let Some(hq) = self.hq.as_mut().filter(|_| *on_hq || self.change.is_some()) {
+            hq.pad_for(data.len());
         }
         let mut run = |on_hq: bool, data: &mut [f32], gate: &NoiseGate| match &mut self.hq {
             Some(hq) if on_hq => {
                 hq.process(data, choice.hq_strength as f32);
                 gate.apply_late(data, hq.latency_samples() - LATENCY_SAMPLES);
-                hq.latency_samples()
             }
             _ => {
                 self.eco.process(data, choice.eco_strength);
                 gate.apply_late(data, 0);
-                LATENCY_SAMPLES
             }
         };
 
         gate.begin(data.len());
         for data in data.chunks_mut(FRAME) {
             gate.advance(data.len());
-            let Some(had) = self.warm_up else {
+            let Some(Change { had, unheard }) = self.change else {
                 run(*on_hq, data, gate);
                 continue;
             };
             let other = &mut self.other[..data.len()];
             other.copy_from_slice(data);
             run(*on_hq, data, gate);
-            let delay = run(!*on_hq, other, gate);
+            run(!*on_hq, other, gate);
             for (i, (out, &new)) in data.iter_mut().zip(other.iter()).enumerate() {
-                let into_fade = (had + i + 1).saturating_sub(delay).min(FRAME);
+                let into_fade = (had + i + 1).saturating_sub(unheard).min(FRAME);
                 *out += into_fade as f32 / FRAME as f32 * (new - *out);
             }
             let had = had + data.len();
-            self.warm_up = if had >= delay + FRAME {
+            self.change = if had >= unheard + FRAME {
                 *on_hq = !*on_hq;
                 None
             } else {
-                Some(had)
+                Some(Change { had, unheard })
             };
         }
     }

@@ -179,6 +179,20 @@ mod tests {
     }
 
     #[test]
+    fn the_network_runs_after_the_audio_is_passed_on() {
+        let (mut p, _out, _) = processor(8192, 480);
+        let hq = Settings { ns_mode: "high".into(), ..Settings::default() };
+        p.controller.set_settings(hq.clone());
+        p.packet(480, ramp);
+        assert!(!p.chain.finish(), "packet left the network's work to the next packet");
+        // The chain alone leaves it to its caller.
+        let mut chain = Chain::new(48_000);
+        chain.apply(&hq);
+        chain.process(&[0.1; 480], &mut [0.0; 480]);
+        assert!(chain.finish());
+    }
+
+    #[test]
     fn full_ring_drops_the_newest_and_counts_it() {
         let (mut p, out, shared) = processor(100, 4096);
         p.packet(150, |_, dst| dst.fill(0.1));

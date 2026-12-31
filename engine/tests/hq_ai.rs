@@ -34,7 +34,7 @@ fn matches_the_original_network() {
     let level = rms(expected.iter().copied());
     println!("error {error:.2e}, level {level:.2e}");
     assert!(level > 0.01, "the reference is silent");
-    assert!(error < 1e-4 * level, "error {error} at level {level}");
+    assert!(error < 1e-5 * level, "error {error} at level {level}");
 }
 
 /// Counts the allocations of the thread it runs on.
@@ -123,13 +123,14 @@ fn the_gate_follows_the_longer_delay() {
 
 #[test]
 fn changing_the_suppressor_does_not_click() {
-    let input: Vec<f32> = (0..96_000).map(|i| 0.3 * (i as f32 * 0.01).sin()).collect();
-    for block in [128, 480] {
+    let input: Vec<f32> = (0..600_000).map(|i| 0.3 * (i as f32 * 0.01).sin()).collect();
+    for block in [128, 480, 3000] {
         let mut chain = Chain::new(48_000);
         let mut out = Vec::new();
         let mut latencies = Vec::new();
-        // The short visits end during the warm-up and during the fade.
-        for (mode, blocks) in [("eco", 40), ("high", 40), ("off", 30), ("high", 2), ("eco", 20), ("high", 12), ("eco", 20)] {
+        // The short visits end during the warm-up (2 blocks) and during the fade, 1920 to 2496 samples after the start.
+        let mid_fade = 2300 / block;
+        for (mode, blocks) in [("eco", 40), ("high", 40), ("off", 30), ("high", 2), ("eco", 20), ("high", mid_fade), ("eco", 60)] {
             chain.apply(&Settings { ns_eco_strength: 0.0, ns_high_strength: 0.0, gate_enabled: false, ..settings(mode) });
             for _ in 0..blocks {
                 let at = out.len();
@@ -142,9 +143,45 @@ fn changing_the_suppressor_does_not_click() {
         let step = out[2000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(step < 0.3 * 0.01 + 0.6 / 480.0 + 1e-4, "block {block}: step {step}");
         assert_eq!(latencies[0], 255);
-        assert_eq!(latencies[1], if block == 480 { 1440 + 480 } else { 1440 + 448 + 128 });
+        assert_eq!(latencies[1], match block { 480 => 1440 + 480, 128 => 1440 + 448 + 128, _ => 1440 + 360 + 480 });
         assert_eq!(latencies[2], 255);
         assert_eq!(latencies[6], 255);
+    }
+}
+
+#[test]
+fn hq_ai_has_its_own_strength() {
+    let input = read_f32("hq_ai.input.f32");
+    let out = |eco, hq| {
+        let mut chain = Chain::new(48_000);
+        chain.apply(&Settings { ns_eco_strength: eco, ns_high_strength: hq, ..settings("high") });
+        run(&mut chain, &input, 480)
+    };
+    assert_eq!(out(0.0, 1.0), out(1.0, 1.0));
+    assert_ne!(out(1.0, 0.5), out(1.0, 1.0));
+}
+
+#[test]
+fn eco_dsp_knows_the_noise_before_it_is_heard() {
+    let mut state = 1u32;
+    let noise: Vec<f32> = (0..144_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 / u32::MAX as f32 - 0.5) * 0.05
+        })
+        .collect();
+    let mut chain = Chain::new(48_000);
+    let settings = |mode| Settings { gate_enabled: false, ns_eco_strength: 1.0, ..settings(mode) };
+    chain.apply(&settings("high"));
+    run(&mut chain, &noise[..48_000], 480);
+    chain.apply(&settings("eco"));
+    let out = run(&mut chain, &noise, 480);
+    let settled = rms(out[96_000..].iter().copied());
+    for (i, part) in out.chunks(2400).enumerate() {
+        let level = rms(part.iter().copied());
+        assert!(level < 1.5 * settled, "{} ms after the change: {level}, later {settled}", i * 50);
     }
 }
 

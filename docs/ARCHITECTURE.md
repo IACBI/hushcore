@@ -61,7 +61,7 @@ the tests compare against.
 The network works on 10 ms frames and looks ahead, which makes its output 30 ms late. The engine passes finished
 audio on before it runs the network for the next frame, so the time the network takes cannot cause a dropout;
 this and packets that are not whole frames add 10 to 20 ms. The gate waits as long as the audio does. When the
-suppressor changes, the new one runs unheard until its first sound is through, and then both are cross-faded.
+suppressor changes, the new one runs unheard until its first sound is through (Eco DSP for 0.3 s, to learn the noise), and then both are cross-faded.
 
 The Python engine has no network of its own. It starts the native engine a second time as
 `hushcore-engine denoise` and sends it one frame after the other over a pipe (`backend/hq_ai.py`). If that process

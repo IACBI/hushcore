@@ -74,7 +74,9 @@ pub struct HqSuppressor {
     /// Greatest common divisor of a frame and all block lengths: how finely blocks cut the frames.
     grid: usize,
     longest: usize,
-    /// Silence put before the output so that no block ever has to wait for the rest of a frame.
+    /// The last sample handed out.
+    last: f32,
+    /// Samples put before the output so that no block ever has to wait for the rest of a frame.
     padding: usize,
 }
 
@@ -127,13 +129,14 @@ impl HqSuppressor {
             ready_len: 0,
             grid: FRAME,
             longest: 0,
+            last: 0.0,
             padding: 0,
         };
         new.reset();
         new
     }
 
-    /// Forgets the audio so far.
+    /// Forgets the audio so far, but not the block lengths: the same ones are likely to come again.
     pub fn reset(&mut self) {
         self.net.reset();
         self.previous.fill(0.0);
@@ -153,12 +156,11 @@ impl HqSuppressor {
         self.dry.fill(0.0);
         self.dry_at = 0;
         self.ready_len = 0;
-        self.grid = FRAME;
-        self.longest = 0;
+        self.last = 0.0;
         self.padding = 0;
     }
 
-    /// Delay from input to output with the block sizes seen since the last `reset`: less than one frame more
+    /// Delay from input to output with the block lengths seen so far: less than one frame more
     /// than `DELAY`, or less than two frames with `later`.
     pub fn latency_samples(&self) -> usize {
         DELAY + self.padding
@@ -175,7 +177,8 @@ impl HqSuppressor {
             self.pending[self.pending_len..][..first].copy_from_slice(&block[..first]);
             self.pending_len += first;
             if self.pending_len == FRAME {
-                self.frame = self.pending;
+                // Subnormal numbers would slow the network down almost tenfold.
+                self.frame = self.pending.map(|x| if x.abs() < 1e-15 { 0.0 } else { x });
                 self.waiting = Some(strength);
                 if !self.later {
                     self.finish();
@@ -189,30 +192,40 @@ impl HqSuppressor {
                 *out = self.ready[self.ready_at];
                 self.ready_at = (self.ready_at + 1) % self.ready.len();
                 self.ready_len -= 1;
+                self.last = *out;
             }
         }
     }
 
     /// Runs the network if a whole frame waits for it. With `later`, call it after passing the output on;
-    /// otherwise the next `process` catches up.
-    pub fn finish(&mut self) {
-        if let Some(strength) = self.waiting.take() {
+    /// otherwise the next `process` catches up. Returns whether there was anything to do.
+    pub fn finish(&mut self) -> bool {
+        let strength = self.waiting.take();
+        if let Some(strength) = strength {
             self.run_frame(strength);
         }
+        strength.is_some()
     }
 
     /// Makes the output late enough for blocks of `len` samples. Up to `FRAME - grid` samples can be left over
     /// in `pending` after a block, and with `later` the block itself is not processed yet. All of that is added at once: with a constant block length it falls into
-    /// the silence at the start, and only a new, odder length later on puts a gap into the sound.
-    fn pad_for(&mut self, len: usize) {
+    /// the silence at the start. A new, odder length later on stretches the sound at one place by a straight line.
+    ///
+    /// `process` does this itself. A caller that splits its blocks announces the whole length with it.
+    pub fn pad_for(&mut self, len: usize) {
         self.grid = gcd(self.grid, len);
         if self.later {
             self.longest = self.longest.max(len.min(FRAME));
         }
         let missing = (FRAME - self.grid + self.longest).saturating_sub(self.padding);
-        for _ in 0..missing {
+        if missing == 0 {
+            return;
+        }
+        self.finish();
+        let next = if self.ready_len > 0 { self.ready[self.ready_at] } else { 0.0 };
+        for i in 1..=missing {
             self.ready_at = (self.ready_at + self.ready.len() - 1) % self.ready.len();
-            self.ready[self.ready_at] = 0.0;
+            self.ready[self.ready_at] = next + (self.last - next) * i as f32 / (missing + 1) as f32;
         }
         self.ready_len += missing;
         self.padding += missing;
@@ -278,7 +291,8 @@ impl HqSuppressor {
         let mut bins = [[0.0; 2]; BINS];
         for ((out, mean), bin) in bins.iter_mut().zip(&mut self.bin_mean).zip(spectrum.iter()) {
             *mean = bin.norm() * (1.0 - SMOOTHING) + *mean * SMOOTHING;
-            // The mean fades towards zero in digital silence, and 0 / 0 would never leave the network again.
+            // On a thread that flushes subnormal numbers the mean reaches zero in digital silence, and 0 / 0 would
+            // never leave the network again.
             let scale = 1.0 / mean.max(1e-20).sqrt();
             *out = [bin.re * scale, bin.im * scale];
         }
@@ -396,6 +410,39 @@ mod tests {
                 assert_eq!(extra, FRAME - gcd(FRAME, block) + block.min(FRAME), "block {block}");
                 assert_eq!(out[extra..], expected[..expected.len() - extra], "block {block}");
             }
+        }
+    }
+
+    #[test]
+    fn one_odd_block_does_not_click() {
+        let input: Vec<f32> = (0..FRAME * 20).map(|i| 0.3 * (i as f32 * 0.03).sin()).collect();
+        let mut hq = HqSuppressor::later(&mut RealFftPlanner::new());
+        let mut out = input.clone();
+        let (before, rest) = out.split_at_mut(FRAME * 10);
+        let (odd, after) = rest.split_at_mut(241);
+        for block in before.chunks_mut(FRAME).chain([odd]).chain(after.chunks_mut(FRAME)) {
+            hq.process(block, 0.0);
+            hq.finish();
+        }
+        assert_eq!(hq.latency_samples(), DELAY + 2 * FRAME - 1);
+        let step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.3 * 0.03 * 1.1, "step {step}");
+    }
+
+    #[test]
+    fn tiny_input_becomes_silence() {
+        let mut hq = HqSuppressor::new(&mut RealFftPlanner::new());
+        let input: Vec<f32> = noise(FRAME * 8).iter().map(|x| x * 1e-38).collect();
+        assert!(run(&mut hq, &input, FRAME, 0.5).iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn strength_blends_with_the_delayed_input() {
+        let input = noise(FRAME * 20);
+        let [dry, half, wet] = [0.0, 0.5, 1.0].map(|k| run(&mut HqSuppressor::new(&mut RealFftPlanner::new()), &input, FRAME, k));
+        assert_ne!(dry, wet);
+        for ((dry, half), wet) in dry.iter().zip(&half).zip(&wet) {
+            assert!((half - (dry + wet) / 2.0).abs() < 1e-6);
         }
     }
 

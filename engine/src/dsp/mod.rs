@@ -244,9 +244,9 @@ impl Chain {
 
     /// Does the work that the output of the last `process` did not need yet: the network of HQ AI. Call it once
     /// that output has been passed on, so that the network's time does not make the audio late. Without this
-    /// call the next `process` does the work.
-    pub fn finish(&mut self) {
-        self.ns.finish();
+    /// call the next `process` does the work. Returns whether there was any.
+    pub fn finish(&mut self) -> bool {
+        self.ns.finish()
     }
 
     pub fn metrics(&self) -> &Metrics {
