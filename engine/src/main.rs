@@ -175,12 +175,22 @@ impl Tally {
     }
 }
 
+/// Longest selftest accepted: one day.
+const SELFTEST_MAX_SECONDS: f64 = 86_400.0;
+
+fn parse_seconds(text: &str) -> Result<f64> {
+    let seconds: f64 = text.parse().context("seconds must be a number")?;
+    // NaN is in no range, so it is refused here too.
+    if !(0.0..=SELFTEST_MAX_SECONDS).contains(&seconds) {
+        return Err(anyhow!("seconds must be between 0 and {SELFTEST_MAX_SECONDS}, not {text}"));
+    }
+    Ok(seconds)
+}
+
 fn selftest_cmd(args: &[String]) -> Result<()> {
-    let seconds: f64 = args
-        .first()
-        .ok_or_else(|| anyhow!("usage: selftest <seconds> [shared|exclusive] [output device]"))?
-        .parse()
-        .context("seconds must be a number")?;
+    let seconds = parse_seconds(
+        args.first().ok_or_else(|| anyhow!("usage: selftest <seconds> [shared|exclusive] [output device]"))?,
+    )?;
     let mode = ipc::parse_mode(args.get(1).map_or("", String::as_str)).map_err(|e| anyhow!(e))?;
     let output = args.get(2).cloned().unwrap_or_default();
 
@@ -261,4 +271,17 @@ fn selftest_cmd(args: &[String]) -> Result<()> {
         return Err(anyhow!("selftest failed: {}", lost.join("; ")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selftest_seconds_are_validated_before_any_device_opens() {
+        assert_eq!(parse_seconds("2.5").unwrap(), 2.5);
+        for bad in ["-1", "NaN", "inf", "1e300", "soon", ""] {
+            assert!(parse_seconds(bad).is_err(), "{bad} was accepted");
+        }
+    }
 }

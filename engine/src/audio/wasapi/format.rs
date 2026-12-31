@@ -1,7 +1,8 @@
 //! Sample formats the WASAPI streams can use, and conversion to and from the engine's mono f32.
 
 use anyhow::{bail, Result};
-use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE};
+use windows::core::GUID;
+use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0};
 
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
@@ -9,6 +10,35 @@ const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 // Data1 of KSDATAFORMAT_SUBTYPE_PCM / KSDATAFORMAT_SUBTYPE_IEEE_FLOAT.
 const SUBTYPE_PCM: u32 = 1;
 const SUBTYPE_IEEE_FLOAT: u32 = 3;
+/// Bytes that follow the WAVEFORMATEX part of a WAVEFORMATEXTENSIBLE.
+const EXTENSION_BYTES: u16 = 22;
+
+/// KSDATAFORMAT_SUBTYPE_PCM or KSDATAFORMAT_SUBTYPE_IEEE_FLOAT; they differ only in Data1.
+fn subtype(data1: u32) -> GUID {
+    GUID::from_values(data1, 0x0000, 0x0010, [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71])
+}
+
+/// A wave format to hand to WASAPI: plain or extensible, whichever the format calls for.
+pub struct WaveFormat(WAVEFORMATEXTENSIBLE);
+
+impl WaveFormat {
+    /// Valid while `self` lives. `cbSize` tells the driver whether the extension follows.
+    pub fn as_ptr(&self) -> *const WAVEFORMATEX {
+        std::ptr::from_ref(&self.0).cast()
+    }
+}
+
+/// Speaker positions of a driver's format, or 0 (no positions) when it does not state them.
+///
+/// # Safety
+/// As for `StreamFormat::from_waveformatex`.
+pub unsafe fn channel_mask(ptr: *const WAVEFORMATEX) -> u32 {
+    if ptr.read_unaligned().wFormatTag == WAVE_FORMAT_EXTENSIBLE {
+        (ptr as *const WAVEFORMATEXTENSIBLE).read_unaligned().dwChannelMask
+    } else {
+        0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleKind {
@@ -40,19 +70,31 @@ impl StreamFormat {
         self.channels as usize * self.kind.bytes()
     }
 
-    /// A plain (non-extensible) WAVEFORMATEX for this format, used to request exclusive or converted streams.
-    pub fn to_waveformatex(self) -> WAVEFORMATEX {
+    /// This format as WASAPI wants it, used to request exclusive or converted streams. More than two channels
+    /// or integers wider than 16 bits need the extensible form; `channel_mask` is only used there.
+    pub fn to_wave_format(self, channel_mask: u32) -> WaveFormat {
         let bytes = self.kind.bytes() as u16;
         let block_align = self.channels * bytes;
-        WAVEFORMATEX {
-            wFormatTag: if self.kind == SampleKind::F32 { WAVE_FORMAT_IEEE_FLOAT } else { WAVE_FORMAT_PCM },
-            nChannels: self.channels,
-            nSamplesPerSec: self.sample_rate,
-            nAvgBytesPerSec: self.sample_rate * block_align as u32,
-            nBlockAlign: block_align,
-            wBitsPerSample: bytes * 8,
-            cbSize: 0,
-        }
+        let float = self.kind == SampleKind::F32;
+        let extensible = self.channels > 2 || (!float && bytes > 2);
+        WaveFormat(WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: match (extensible, float) {
+                    (true, _) => WAVE_FORMAT_EXTENSIBLE,
+                    (false, true) => WAVE_FORMAT_IEEE_FLOAT,
+                    (false, false) => WAVE_FORMAT_PCM,
+                },
+                nChannels: self.channels,
+                nSamplesPerSec: self.sample_rate,
+                nAvgBytesPerSec: self.sample_rate * block_align as u32,
+                nBlockAlign: block_align,
+                wBitsPerSample: bytes * 8,
+                cbSize: if extensible { EXTENSION_BYTES } else { 0 },
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: bytes * 8 },
+            dwChannelMask: channel_mask,
+            SubFormat: subtype(if float { SUBTYPE_IEEE_FLOAT } else { SUBTYPE_PCM }),
+        })
     }
 
     /// Reads a WAVEFORMATEX (possibly extensible) that the driver handed us.
@@ -197,14 +239,35 @@ mod tests {
 
     #[test]
     fn plain_waveformatex_fields_match_the_format() {
-        let f = fmt(SampleKind::I24, 2);
-        let wfx = f.to_waveformatex();
-        let (tag, block, avg, bits) = (wfx.wFormatTag, wfx.nBlockAlign, wfx.nAvgBytesPerSec, wfx.wBitsPerSample);
-        assert_eq!(tag, WAVE_FORMAT_PCM);
-        assert_eq!(block, 6);
-        assert_eq!(avg, 288_000);
-        assert_eq!(bits, 24);
-        let back = unsafe { StreamFormat::from_waveformatex(&wfx) }.unwrap();
-        assert_eq!(back, f);
+        let f = fmt(SampleKind::I16, 2);
+        let wave = f.to_wave_format(0x3);
+        let wfx = unsafe { wave.as_ptr().read_unaligned() };
+        let (tag, block, avg, bits, extra) =
+            (wfx.wFormatTag, wfx.nBlockAlign, wfx.nAvgBytesPerSec, wfx.wBitsPerSample, wfx.cbSize);
+        assert_eq!((tag, block, avg, bits, extra), (WAVE_FORMAT_PCM, 4, 192_000, 16, 0));
+        assert_eq!(unsafe { StreamFormat::from_waveformatex(wave.as_ptr()) }.unwrap(), f);
+    }
+
+    #[test]
+    fn wide_integers_and_surround_use_the_extensible_form() {
+        for (f, mask, data1) in [
+            (fmt(SampleKind::I24, 2), 0x3, SUBTYPE_PCM),
+            (fmt(SampleKind::I32, 1), 0x4, SUBTYPE_PCM),
+            (fmt(SampleKind::F32, 8), 0x63F, SUBTYPE_IEEE_FLOAT),
+            (fmt(SampleKind::I16, 6), 0x3F, SUBTYPE_PCM),
+        ] {
+            let wave = f.to_wave_format(mask);
+            let ext = unsafe { wave.as_ptr().cast::<WAVEFORMATEXTENSIBLE>().read_unaligned() };
+            let (tag, extra, block) = (ext.Format.wFormatTag, ext.Format.cbSize, ext.Format.nBlockAlign);
+            assert_eq!((tag, extra), (WAVE_FORMAT_EXTENSIBLE, EXTENSION_BYTES), "{f:?}");
+            assert_eq!(usize::from(block), f.frame_bytes());
+            let guid = ext.SubFormat;
+            assert_eq!(guid, subtype(data1));
+            assert_eq!(unsafe { channel_mask(wave.as_ptr()) }, mask);
+            assert_eq!(unsafe { StreamFormat::from_waveformatex(wave.as_ptr()) }.unwrap(), f);
+        }
+        let float = fmt(SampleKind::F32, 2).to_wave_format(0x3);
+        let tag = unsafe { float.as_ptr().read_unaligned() }.wFormatTag;
+        assert_eq!(tag, WAVE_FORMAT_IEEE_FLOAT);
     }
 }

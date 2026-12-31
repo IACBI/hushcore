@@ -1,7 +1,8 @@
 //! Mono DSP chain, ported from backend/audio_processor.py `_process_frame`.
 //!
-//! Order: input gain -> noise gate -> noise suppression (eco) -> de-esser -> 3-band EQ ->
-//! compressor -> exciter -> limiter -> output gain. The VST3 stage is not ported; the
+//! Order: input gain -> gate detector -> noise suppression (eco) -> gate gain -> de-esser ->
+//! 3-band EQ -> compressor -> exciter -> limiter -> output gain. The gate listens before the noise
+//! suppressor, so its threshold refers to the microphone level, but acts after it. The VST3 stage is not ported; the
 //! Python engine still hosts VST plugins.
 //!
 //! All time constants are derived from the block duration, so any block length gives the
@@ -188,7 +189,7 @@ impl Chain {
         }
 
         if self.gate_on {
-            self.gate.process(out, self.gate_threshold_db, self.gate_release_ms);
+            self.gate.update(out, self.gate_threshold_db, self.gate_release_ms);
         } else {
             self.gate.bypass();
         }
@@ -198,6 +199,13 @@ impl Chain {
         // in both states and toggling does not click.
         let strength = if self.ns_on { self.ns_strength } else { 0.0 };
         self.ns.process(out, strength);
+
+        // The gate acts only now: gated silence in the suppressor's input would reset its noise estimate and
+        // leave the first 1.5 s of every phrase unsuppressed. The gain leads the audio by the suppressor's
+        // delay (5.3 ms at 48 kHz), which opens the gate just ahead of an onset; the hold covers the close.
+        if self.gate_on {
+            self.gate.apply(out);
+        }
 
         if self.deesser_on {
             self.deesser.process(out);

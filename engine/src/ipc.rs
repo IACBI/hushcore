@@ -162,7 +162,12 @@ pub fn read_bounded_line(input: &mut impl BufRead, max: usize) -> io::Result<Rea
     let mut line = Vec::new();
     let mut too_long = false;
     loop {
-        let available = input.fill_buf()?;
+        let available = match input.fill_buf() {
+            Ok(available) => available,
+            // A signal interrupted the read (Unix). The pipe is still open, so this is not the end of input.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if available.is_empty() {
             return Ok(if too_long {
                 ReadLine::TooLong
@@ -228,6 +233,31 @@ pub fn spawn_reader(inbound: Sender<Inbound>) -> io::Result<JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pipe whose every other read is interrupted by a signal.
+    struct Interrupted {
+        data: io::Cursor<&'static [u8]>,
+        interrupt: bool,
+    }
+
+    impl io::Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.data.read(buf)
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_is_not_the_end_of_input() {
+        let pipe = Interrupted { data: io::Cursor::new(b"{\"cmd\":\"stop\"}\n"), interrupt: false };
+        let mut input = io::BufReader::with_capacity(4, pipe);
+        let line = read_bounded_line(&mut input, 100).unwrap();
+        assert_eq!(line, ReadLine::Line(r#"{"cmd":"stop"}"#.into()));
+        assert_eq!(read_bounded_line(&mut input, 100).unwrap(), ReadLine::Eof);
+    }
 
     #[test]
     fn parses_every_command_shape() {

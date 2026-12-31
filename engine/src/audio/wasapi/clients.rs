@@ -35,27 +35,34 @@ pub struct Opened {
     pub buffer_frames: u32,
 }
 
-pub fn open_capture(device: &IMMDevice, mode: StreamMode) -> Result<(Opened, IAudioCaptureClient)> {
-    let opened = match mode {
-        StreamMode::Shared => open_shared(device, None)?,
-        StreamMode::Exclusive => open_exclusive(device, None)?,
-    };
-    // SAFETY: the client is initialised and the service interface is supported for capture endpoints.
-    let service = unsafe { opened.client.GetService::<IAudioCaptureClient>() }
-        .context("capture service unavailable")?;
-    Ok((opened, service))
+impl Opened {
+    /// The service that reads this capture stream. WASAPI wants a service interface released on the thread
+    /// that got it, so the audio thread calls this itself.
+    pub fn capture_service(&self) -> Result<IAudioCaptureClient> {
+        // SAFETY: the client is initialised and the service interface is supported for capture endpoints.
+        unsafe { self.client.GetService::<IAudioCaptureClient>() }.context("capture service unavailable")
+    }
+
+    /// The service that writes this render stream; see `capture_service` for the calling thread.
+    pub fn render_service(&self) -> Result<IAudioRenderClient> {
+        // SAFETY: the client is initialised and the service interface is supported for render endpoints.
+        unsafe { self.client.GetService::<IAudioRenderClient>() }.context("render service unavailable")
+    }
+}
+
+pub fn open_capture(device: &IMMDevice, mode: StreamMode) -> Result<Opened> {
+    match mode {
+        StreamMode::Shared => open_shared(device, None),
+        StreamMode::Exclusive => open_exclusive(device, None),
+    }
 }
 
 /// Opens a render client. `rate` is the engine rate; shared mode converts to it, exclusive mode needs it natively.
-pub fn open_render(device: &IMMDevice, mode: StreamMode, rate: u32) -> Result<(Opened, IAudioRenderClient)> {
-    let opened = match mode {
-        StreamMode::Shared => open_shared(device, Some(rate))?,
-        StreamMode::Exclusive => open_exclusive(device, Some(rate))?,
-    };
-    // SAFETY: the client is initialised and the service interface is supported for render endpoints.
-    let service = unsafe { opened.client.GetService::<IAudioRenderClient>() }
-        .context("render service unavailable")?;
-    Ok((opened, service))
+pub fn open_render(device: &IMMDevice, mode: StreamMode, rate: u32) -> Result<Opened> {
+    match mode {
+        StreamMode::Shared => open_shared(device, Some(rate)),
+        StreamMode::Exclusive => open_exclusive(device, Some(rate)),
+    }
 }
 
 fn activate<T: Interface>(device: &IMMDevice) -> Result<T> {
@@ -115,13 +122,13 @@ fn open_shared_classic(device: &IMMDevice, mix: &OwnedFormat, mix_fmt: StreamFor
         .context("GetDevicePeriod failed")?;
 
     let converted_fmt = StreamFormat { sample_rate: want, ..mix_fmt };
-    let converted = converted_fmt.to_waveformatex();
+    let converted = converted_fmt.to_wave_format(mix.channel_mask());
     let (format, format_ptr, flags) = if want == mix_fmt.sample_rate {
         (mix_fmt, mix.as_ptr(), AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
     } else {
         (
             converted_fmt,
-            &converted as *const WAVEFORMATEX,
+            converted.as_ptr(),
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         )
     };
@@ -146,9 +153,11 @@ fn open_shared_classic(device: &IMMDevice, mix: &OwnedFormat, mix_fmt: StreamFor
 
 fn open_exclusive(device: &IMMDevice, rate: Option<u32>) -> Result<Opened> {
     let mut client: IAudioClient = activate(device)?;
-    let mix = mix_format(&client)?.stream_format()?;
-    let format = pick_exclusive_format(&client, rate.unwrap_or(mix.sample_rate), mix.channels)?;
-    let wfx = format.to_waveformatex();
+    let mix_wave = mix_format(&client)?;
+    let mix = mix_wave.stream_format()?;
+    let mask = mix_wave.channel_mask();
+    let format = pick_exclusive_format(&client, rate.unwrap_or(mix.sample_rate), mix.channels, mask)?;
+    let wave = format.to_wave_format(mask);
 
     let mut min_hns = 0i64;
     // SAFETY: the out pointer references a live local.
@@ -160,9 +169,9 @@ fn open_exclusive(device: &IMMDevice, rate: Option<u32>) -> Result<Opened> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        // SAFETY: `wfx` is a valid WAVEFORMATEX that was accepted by IsFormatSupported.
+        // SAFETY: `wave` is a valid wave format that was accepted by IsFormatSupported.
         match unsafe {
-            client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period_hns, period_hns, &wfx, None)
+            client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period_hns, period_hns, wave.as_ptr(), None)
         } {
             Ok(()) => break,
             Err(e) if e.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && attempt < 2 => {
@@ -191,15 +200,15 @@ fn open_exclusive(device: &IMMDevice, rate: Option<u32>) -> Result<Opened> {
 }
 
 /// First exclusive format the device accepts at `rate`, preferring float and then wider integers.
-fn pick_exclusive_format(client: &IAudioClient, rate: u32, channels: u16) -> Result<StreamFormat> {
+fn pick_exclusive_format(client: &IAudioClient, rate: u32, channels: u16, mask: u32) -> Result<StreamFormat> {
     use super::format::SampleKind::{F32, I16, I24, I32};
     // 16-bit first: the 24-bit render format got a 4 ms periodicity that this driver did not honour (it fired
     // every 3 ms), which made exclusive output run at 4/3 speed.
     for kind in [I16, I24, I32, F32] {
         let candidate = StreamFormat { sample_rate: rate, channels, kind };
-        let wfx = candidate.to_waveformatex();
-        // SAFETY: `wfx` is a valid WAVEFORMATEX for the call; no closest-match out pointer is requested.
-        if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wfx, None) }.is_ok() {
+        let wave = candidate.to_wave_format(mask);
+        // SAFETY: `wave` is a valid wave format for the call; no closest-match out pointer is requested.
+        if unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, wave.as_ptr(), None) }.is_ok() {
             return Ok(candidate);
         }
     }

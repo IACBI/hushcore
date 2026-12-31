@@ -1,5 +1,5 @@
-//! Capture-side processing shared by every backend: input gain, the DSP chain, and the pushes into
-//! the render and monitor rings. Nothing here allocates, locks (beyond `try_lock`) or logs.
+//! Capture-side processing shared by every backend: the DSP chain (which applies the input gain) and the
+//! pushes into the render and monitor rings. Nothing here allocates, locks (beyond `try_lock`) or logs.
 
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::Arc;
@@ -14,7 +14,6 @@ pub struct Processor {
     chain: Chain,
     mono_in: Vec<f32>,
     mono_out: Vec<f32>,
-    gain: f32,
     applied_generation: u64,
     main_out: Producer<f32>,
     monitor_out: Producer<f32>,
@@ -38,7 +37,6 @@ impl Processor {
             chain: Chain::new(sample_rate),
             mono_in: vec![0.0; scratch],
             mono_out: vec![0.0; scratch],
-            gain: 1.0,
             applied_generation: 0,
             main_out,
             monitor_out,
@@ -53,9 +51,8 @@ impl Processor {
         if generation == self.applied_generation {
             return;
         }
-        let snapshot = self.controller.settings.load();
+        let snapshot = self.controller.settings();
         self.chain.apply(&snapshot);
-        self.gain = snapshot.input_gain;
         self.applied_generation = generation;
         self.shared.chain_latency_samples.store(self.chain.latency_samples(), Relaxed);
     }
@@ -70,9 +67,6 @@ impl Processor {
         while done < frames {
             let n = (frames - done).min(self.mono_in.len());
             fill(done, &mut self.mono_in[..n]);
-            for sample in &mut self.mono_in[..n] {
-                *sample *= self.gain;
-            }
             self.chain.process(&self.mono_in[..n], &mut self.mono_out[..n]);
 
             if push_all(&mut self.main_out, &self.mono_out[..n]) > 0 {
@@ -156,6 +150,31 @@ mod tests {
         while let (Ok(a), Ok(b)) = (small_out.pop(), big_out.pop()) {
             assert!((a - b).abs() < 1e-6, "{a} != {b}");
         }
+    }
+
+    #[test]
+    fn input_gain_is_applied_once_and_metered_before_it() {
+        let (mut p, mut out, shared) = processor(8192, 480);
+        p.controller.set_settings(Settings {
+            input_gain: 2.0,
+            limiter_threshold_db: 0.0,
+            ns_mode: "off".into(),
+            gate_enabled: false,
+            eq_enabled: false,
+            compressor_enabled: false,
+            ..Settings::default()
+        });
+        for _ in 0..10 {
+            p.packet(480, |_, dst| dst.fill(0.1));
+        }
+        let mut last = 0.0;
+        while let Ok(v) = out.pop() {
+            last = v;
+        }
+        assert!((last - 0.2).abs() < 1e-4, "0.1 at gain 2 came out as {last}");
+        // The input meter shows the microphone level: 20 * log10(0.1), whatever the gain is.
+        let input_rms = shared.mailbox.lock().unwrap().input_rms_db;
+        assert!((input_rms + 20.0).abs() < 0.01, "input_rms {input_rms} is not the pre-gain level");
     }
 
     #[test]

@@ -35,9 +35,9 @@ const MAX_FRAMES: u32 = 4096;
 const PERMISSION_HINT: &str = "macOS denied microphone access: System Settings → Privacy & Security → Microphone, allow the HushCore backend's terminal/app";
 const SILENCE_HINT: &str = "the input has delivered only silence for 1 s; if this is unexpected, check System Settings → Privacy & Security → Microphone for the app that started HushCore";
 
-/// Ring cushion in capture packets. Input and output are separate devices on independent clocks, so the
-/// first output callback can run before the first input packet (the start is gated on that packet, see
-/// `wait_for_capture`); the cushion then absorbs callback jitter.
+/// Target ring margin in capture packets. Input and output are separate devices on independent clocks, so
+/// the first output callback could run before the ring holds what it needs; the start is gated on that (see
+/// `wait_for_capture`). The margin then absorbs callback jitter.
 const CUSHION_PACKETS: f32 = 0.5;
 const CAPTURE_GATE: Duration = Duration::from_secs(2);
 /// Upper bound on waiting for the monitor ring to come back from a stream that is closing.
@@ -77,8 +77,8 @@ impl Session {
         }
 
         let host = devices::host();
-        let input = devices::resolve(&host, Flow::Input, &req.input, false)?;
-        let output = devices::resolve(&host, Flow::Output, &req.output, true)?;
+        let input = devices::resolve(&host, Flow::Input, &req.input)?;
+        let output = devices::resolve(&host, Flow::Output, &req.output)?;
 
         let in_config = devices::default_config(&input.device, Flow::Input)?;
         let rate = in_config.sample_rate();
@@ -93,8 +93,8 @@ impl Session {
             );
         }
 
-        // The rings are created before any stream exists, so they are sized for the largest callback. Their
-        // pre-filled silence is set afterwards, from the input's real period.
+        // The rings are created before any stream exists, so they are sized for the largest callback and hold
+        // no pre-filled silence. The bounds are set afterwards, from the input's real period.
         let max_ms = format::period_ms(MAX_FRAMES, rate);
         let Rings { main_producer, main_consumer, monitor_producer, monitor_consumer, .. } =
             make_rings(rate, max_ms, max_ms, 0.0);
@@ -162,7 +162,7 @@ impl Session {
         let render_ms = format::period_ms(render_frames, rate);
 
         input_stream.play().map_err(|e| anyhow!("input stream did not start: {e}"))?;
-        wait_for_capture(&shared);
+        wait_for_capture(&shared, render_frames);
         output_stream.play().map_err(|e| anyhow!("output stream did not start: {e}"))?;
 
         let (handback, monitor_return) = channel();
@@ -181,12 +181,11 @@ impl Session {
             status_thread: None,
             watch_thread: None,
         };
-        session.status_thread =
-            spawn_status(StatusParams { shared: shared.clone(), links: links.clone(), rate, capture_ms, render_ms });
+        let watch_shared = shared.clone();
         let watch_events = links.events.clone();
         match thread::Builder::new()
             .name("hushcore-permission".into())
-            .spawn(move || watch_input(shared, permission, heard, watch_events))
+            .spawn(move || watch_input(watch_shared, permission, heard, watch_events))
         {
             Ok(handle) => session.watch_thread = Some(handle),
             Err(e) => {
@@ -195,13 +194,21 @@ impl Session {
             }
         }
 
-        let _ = events.send(Event::Started {
+        let params = StatusParams { shared, links: links.clone(), rate, capture_ms, render_ms };
+        let started = Event::Started {
             sample_rate: rate,
             mode: "shared",
             input_period_ms: capture_ms,
             output_period_ms: render_ms,
             latency_ms: capture_ms + 2.0 * render_ms,
-        });
+        };
+        match spawn_status(params, started) {
+            Ok(handle) => session.status_thread = Some(handle),
+            Err(e) => {
+                session.abort();
+                return Err(e);
+            }
+        }
         Ok(session)
     }
 
@@ -213,7 +220,7 @@ impl Session {
         }
 
         let host = devices::host();
-        let endpoint = devices::resolve(&host, Flow::Output, device, false)?;
+        let endpoint = devices::resolve_monitor(&host, device)?;
         let config = devices::default_config(&endpoint.device, Flow::Output)?;
         if !format::supports(&devices::supported_configs(&endpoint.device, Flow::Output)?, self.rate) {
             bail!("monitor \"{}\" cannot run at {} Hz as 32-bit float", endpoint.name, self.rate);
@@ -320,10 +327,11 @@ fn buffer_frames(stream: &Stream, side: &str) -> Result<u32> {
     stream.buffer_size().map_err(|e| anyhow!("cannot read the {side} buffer size: {e}"))
 }
 
-/// Waits (bounded) for the first capture packet, so the output never starts on an empty ring.
-fn wait_for_capture(shared: &Shared) {
+/// Waits (bounded) until capture has queued one output callback, so the output does not start with an
+/// underrun. One packet is not enough when the input's callbacks are smaller than the output's.
+fn wait_for_capture(shared: &Shared, render_frames: u32) {
     let deadline = Instant::now() + CAPTURE_GATE;
-    while shared.proc_frames.load(Relaxed) == 0 && Instant::now() < deadline {
+    while shared.proc_frames.load(Relaxed) < u64::from(render_frames) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(1));
     }
 }

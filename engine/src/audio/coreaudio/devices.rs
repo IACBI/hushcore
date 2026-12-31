@@ -64,10 +64,18 @@ pub fn endpoints(host: &Host, flow: Flow) -> Result<Vec<Endpoint>> {
     Ok(out)
 }
 
+/// Resolves the monitor's output (see `names::monitor_output_index`).
+pub fn resolve_monitor(host: &Host, requested: &str) -> Result<Endpoint> {
+    let mut endpoints = endpoints(host, Flow::Output)?;
+    let names: Vec<String> = endpoints.iter().map(|e| e.name.clone()).collect();
+    let default_index = endpoints.iter().position(|e| e.is_default);
+    Ok(endpoints.swap_remove(names::monitor_output_index(requested, &names, default_index)?))
+}
+
 /// Resolves the device a request names. An empty request means the default: for output the HushCore Sink
-/// when `prefer_virtual` is set; for input never the HushCore microphone, which would feed the engine's own
+/// when installed; for input never the HushCore microphone, which would feed the engine's own
 /// output back into its input (PROTOCOL.md).
-pub fn resolve(host: &Host, flow: Flow, requested: &str, prefer_virtual: bool) -> Result<Endpoint> {
+pub fn resolve(host: &Host, flow: Flow, requested: &str) -> Result<Endpoint> {
     let mut endpoints = endpoints(host, flow)?;
     let names: Vec<String> = endpoints.iter().map(|e| e.name.clone()).collect();
     let wanted = names::strip_host_suffix(requested);
@@ -76,12 +84,11 @@ pub fn resolve(host: &Host, flow: Flow, requested: &str, prefer_virtual: bool) -
         let default_index = endpoints.iter().position(|e| e.is_default);
         let found = match flow {
             Flow::Input => names::default_input_index(&names, default_index),
-            Flow::Output if prefer_virtual => names::default_output_index(&names, default_index),
-            Flow::Output => default_index,
+            Flow::Output => names::default_output_index(&names, default_index),
         };
         found.ok_or_else(|| anyhow!("no default {} device", flow.label()))?
     } else {
-        let index = names::match_device(wanted, &names)
+        let index = names::match_device(requested, &names)
             .ok_or_else(|| anyhow!("no {} device matches \"{wanted}\"", flow.label()))?;
         if flow == Flow::Input && names::is_hushcore_microphone(&names[index]) {
             bail!("HushCore Microphone is HushCore's own output; choose a physical microphone");

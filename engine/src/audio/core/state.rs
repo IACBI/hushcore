@@ -2,9 +2,9 @@
 //! platform backend reports. Nothing here touches an OS audio API.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::{Relaxed, Release}};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, Guard};
 use serde::Serialize;
 
 use crate::dsp::Metrics;
@@ -25,20 +25,37 @@ pub enum StreamMode {
 
 /// Live settings. `generation` moves after every store so the capture thread can check cheaply.
 pub struct Controller {
-    pub settings: ArcSwap<Settings>,
+    settings: ArcSwap<Settings>,
     pub generation: AtomicU64,
+    /// Replaced settings the capture thread may still be reading. Whoever drops the last reference frees
+    /// the memory, and that must never be the audio thread.
+    retired: Mutex<Vec<Arc<Settings>>>,
 }
 
 impl Default for Controller {
     fn default() -> Self {
-        Self { settings: ArcSwap::from_pointee(Settings::default()), generation: AtomicU64::new(1) }
+        Self {
+            settings: ArcSwap::from_pointee(Settings::default()),
+            generation: AtomicU64::new(1),
+            retired: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl Controller {
     pub fn set_settings(&self, settings: Settings) {
-        self.settings.store(Arc::new(settings));
+        let old = self.settings.swap(Arc::new(settings));
         self.generation.fetch_add(1, Release);
+        let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        // A count of one means only this list still holds them.
+        retired.retain(|settings| Arc::strong_count(settings) > 1);
+        retired.push(old);
+    }
+
+    /// The current settings. Dropping the guard never frees them (see `retired`), so this is safe to call
+    /// on the audio thread.
+    pub fn settings(&self) -> Guard<Arc<Settings>> {
+        self.settings.load()
     }
 }
 
@@ -221,6 +238,19 @@ mod tests {
         assert!(ok.installed);
         assert_eq!(ok.provider, "windows-driver");
         assert_eq!(ok.sink.as_deref(), Some("HushCore Sink (HushCore Virtual Audio)"));
+    }
+
+    #[test]
+    fn a_reader_never_frees_replaced_settings() {
+        let controller = Controller::default();
+        let reading = controller.settings();
+        let watch = Arc::downgrade(&reading);
+        controller.set_settings(Settings::default());
+        controller.set_settings(Settings::default());
+        drop(reading);
+        assert!(watch.upgrade().is_some(), "dropping the reader's guard freed the settings");
+        controller.set_settings(Settings::default());
+        assert!(watch.upgrade().is_none(), "retired settings pile up");
     }
 
     #[test]

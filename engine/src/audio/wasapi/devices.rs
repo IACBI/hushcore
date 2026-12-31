@@ -161,10 +161,18 @@ pub fn summaries(enumerator: &Enumerator, flow: EDataFlow) -> Result<Vec<DeviceS
     Ok(out)
 }
 
+/// Resolves the monitor's output (see `names::monitor_output_index`).
+pub fn resolve_monitor(enumerator: &Enumerator, requested: &str) -> Result<Endpoint> {
+    let mut endpoints = enumerator.endpoints(eRender)?;
+    let names: Vec<String> = endpoints.iter().map(|e| e.name.clone()).collect();
+    let default_index = endpoints.iter().position(|e| e.is_default);
+    Ok(endpoints.swap_remove(names::monitor_output_index(requested, &names, default_index)?))
+}
+
 /// Resolves a UI device name to an endpoint. An empty request means the default: for output, the
-/// HushCore sink is preferred when `prefer_virtual` is set; for input, the HushCore microphone is
-/// skipped so the engine never captures its own output (PROTOCOL.md).
-pub fn resolve(enumerator: &Enumerator, flow: EDataFlow, requested: &str, prefer_virtual: bool) -> Result<Endpoint> {
+/// HushCore sink is preferred; for input, the HushCore microphone is skipped so the engine never
+/// captures its own output (PROTOCOL.md).
+pub fn resolve(enumerator: &Enumerator, flow: EDataFlow, requested: &str) -> Result<Endpoint> {
     let mut endpoints = enumerator.endpoints(flow)?;
     let names: Vec<String> = endpoints.iter().map(|e| e.name.clone()).collect();
     let wanted = names::strip_host_suffix(requested);
@@ -172,11 +180,7 @@ pub fn resolve(enumerator: &Enumerator, flow: EDataFlow, requested: &str, prefer
     if wanted.is_empty() {
         let default_index = endpoints.iter().position(|e| e.is_default);
         let index = if flow == eRender {
-            if prefer_virtual {
-                names::default_output_index(&names, default_index)
-            } else {
-                default_index
-            }
+            names::default_output_index(&names, default_index)
         } else {
             names::default_input_index(&names, default_index)
         };
@@ -184,7 +188,7 @@ pub fn resolve(enumerator: &Enumerator, flow: EDataFlow, requested: &str, prefer
         return Ok(endpoints.swap_remove(index));
     }
 
-    let index = names::match_device(wanted, &names)
+    let index = names::match_device(requested, &names)
         .ok_or_else(|| anyhow!("no {} device matches \"{}\"", flow_name(flow), wanted))?;
     if flow == eCapture && names::is_hushcore_microphone(&names[index]) {
         bail!("{} is HushCore's own output; choose a physical microphone", names::MICROPHONE_NAME);

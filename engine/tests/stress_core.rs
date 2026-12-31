@@ -18,6 +18,10 @@ struct Scenario {
     render_speed: f64,
     /// Capture delivers this many packets at once (1 = no jitter).
     burst: u32,
+    /// Each packet arrives up to this much later than its nominal time (scheduling jitter).
+    jitter_ms: f64,
+    /// Time from a packet's nominal arrival to the first render callback, in render periods.
+    render_phase: f64,
     seconds: f64,
 }
 
@@ -31,6 +35,19 @@ struct Outcome {
     delivered: u64,
     /// Simulated time of the last underrun, in seconds.
     last_underrun_s: f64,
+    /// Corrections per second after `SETTLE_S`, once the cushion has grown to what the jitter needs.
+    drops_per_s: f64,
+    repeats_per_s: f64,
+}
+
+const SETTLE_S: f64 = 60.0;
+
+/// Uniform 0..1, deterministic (xorshift64).
+fn uniform(seed: &mut u64) -> f64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed >> 11) as f64 / (1u64 << 53) as f64
 }
 
 fn run(s: &Scenario) -> Outcome {
@@ -46,11 +63,14 @@ fn run(s: &Scenario) -> Outcome {
     let render_period = s.render_ms as f64 / 1000.0 / s.render_speed;
     let packet = vec![0.25f32; capture_frames];
 
-    let (mut next_capture, mut next_render) = (0.0f64, render_period / 2.0);
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let (mut nominal_capture, mut next_capture) = (0.0f64, 0.0f64);
+    let mut next_render = render_period * s.render_phase;
     let mut captures = 0u64;
     let mut out = Outcome::default();
     let warmup = 2.0;
     let mut underruns_at_warmup = None;
+    let mut slews_at_settle = None;
 
     while next_capture.min(next_render) < s.seconds {
         if next_capture <= next_render {
@@ -62,10 +82,14 @@ fn run(s: &Scenario) -> Outcome {
                     }
                 }
             }
-            next_capture += capture_period;
+            nominal_capture += capture_period;
+            next_capture = nominal_capture + uniform(&mut seed) * s.jitter_ms / 1000.0;
         } else {
             if underruns_at_warmup.is_none() && next_render >= warmup {
                 underruns_at_warmup = Some(shared.counts.underruns.load(Relaxed));
+            }
+            if slews_at_settle.is_none() && next_render >= SETTLE_S {
+                slews_at_settle = Some(slews(&shared));
             }
             let fill = renderer_fill(&producer, bounds.capacity(2 * render_frames));
             out.max_fill = out.max_fill.max(fill);
@@ -82,7 +106,16 @@ fn run(s: &Scenario) -> Outcome {
     }
     out.underruns_after_warmup = shared.counts.underruns.load(Relaxed) - underruns_at_warmup.unwrap_or(0);
     out.discards = shared.counts.render_discards.load(Relaxed);
+    if let Some((drops, repeats)) = slews_at_settle {
+        let (all_drops, all_repeats) = slews(&shared);
+        out.drops_per_s = (all_drops - drops) as f64 / (s.seconds - SETTLE_S);
+        out.repeats_per_s = (all_repeats - repeats) as f64 / (s.seconds - SETTLE_S);
+    }
     out
+}
+
+fn slews(shared: &Shared) -> (u64, u64) {
+    (shared.counts.slew_drops.load(Relaxed), shared.counts.slew_repeats.load(Relaxed))
 }
 
 fn renderer_fill(producer: &rtrb::Producer<f32>, capacity: usize) -> usize {
@@ -91,19 +124,22 @@ fn renderer_fill(producer: &rtrb::Producer<f32>, capacity: usize) -> usize {
 
 fn report(s: &Scenario, o: &Outcome) {
     eprintln!(
-        "{:<34} underruns(after 2 s)={:<4} last at {:>6.1} s discards={:<3} max_fill={:<5} max_latency={:.1} ms delivered={:.4}",
+        "{:<34} underruns(after 2 s)={:<4} last at {:>6.1} s discards={:<3} max_fill={:<5} max_latency={:.1} ms delivered={:.4} \
+         drops/s={:.2} repeats/s={:.2}",
         s.name,
         o.underruns_after_warmup,
         o.last_underrun_s,
         o.discards,
         o.max_fill,
         o.max_latency_ms,
-        o.delivered as f64 / o.requested as f64
+        o.delivered as f64 / o.requested as f64,
+        o.drops_per_s,
+        o.repeats_per_s
     );
 }
 
 fn base(name: &'static str) -> Scenario {
-    Scenario { name, capture_ms: 10.0, render_ms: 10.0, prefill_periods: 0.5, render_speed: 1.0, burst: 1, seconds: 600.0 }
+    Scenario { name, capture_ms: 10.0, render_ms: 10.0, prefill_periods: 0.5, render_speed: 1.0, burst: 1, jitter_ms: 0.0, render_phase: 0.5, seconds: 600.0 }
 }
 
 #[test]
@@ -152,5 +188,49 @@ fn bursty_capture_and_mismatched_periods_stay_glitch_free() {
         report(s, &o);
         assert_eq!(o.underruns_after_warmup, 0, "{}: {o:?}", s.name);
         assert!(o.max_latency_ms < 45.0, "{}: latency {:.1} ms", s.name, o.max_latency_ms);
+    }
+}
+
+#[test]
+fn jitter_does_not_make_the_drop_and_the_hold_fight() {
+    // Same clock on both sides, no pre-fill (the WASAPI shared default), and capture jitter that sometimes
+    // carries a packet past the render instant, so the cushion grows. The margin then moves by one packet
+    // between callbacks. Skipping a sample at the top of that range and holding one at the bottom would undo
+    // each other for ever, and each of them is an audible click.
+    //
+    // With different periods the packet sawtooth adds to the jitter, so the margin can move by more than the
+    // one packet the policy allows for. Those pairs are held to jitter of 0.3 packets (3 ms on a 10 ms
+    // packet); at 0.9 packets a few corrections per second remain.
+    let equal: &[(f64, f64)] = &[(0.3, 0.1), (0.3, 0.25), (0.6, 0.1), (0.6, 0.5), (0.9, 0.5), (0.9, 0.8)];
+    let mixed: &[(f64, f64)] = &[(0.3, 0.1), (0.3, 0.25)];
+    for (capture_ms, render_ms, name, cases, limit_per_s) in [
+        (10.0f32, 10.0f32, "480/480", equal, 0.0),
+        (3.0, 3.0, "144/144", equal, 0.0),
+        (2.666_666_7, 2.666_666_7, "128/128", equal, 0.0),
+        (10.0, 2.666_666_7, "480/128", mixed, 0.1),
+        (2.666_666_7, 10.0, "128/480", mixed, 0.1),
+    ] {
+        for &(jitter, phase) in cases {
+            let s = Scenario {
+                capture_ms,
+                render_ms,
+                prefill_periods: 0.0,
+                jitter_ms: jitter * f64::from(capture_ms),
+                render_phase: phase,
+                seconds: 240.0,
+                ..base("jitter")
+            };
+            let o = run(&s);
+            eprint!("{name} jitter {jitter} phase {phase}: ");
+            report(&s, &o);
+            assert!(
+                o.drops_per_s + o.repeats_per_s <= limit_per_s,
+                "{name}, jitter {jitter}, phase {phase}: {:.2} drops/s against {:.2} repeats/s",
+                o.drops_per_s,
+                o.repeats_per_s
+            );
+            assert_eq!(o.discards, 0, "{name}: {o:?}");
+            assert!(o.last_underrun_s < SETTLE_S, "{name}: still glitching at {:.0} s", o.last_underrun_s);
+        }
     }
 }

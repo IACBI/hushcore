@@ -4,6 +4,9 @@ use super::{detect_len, SquareWindow};
 
 pub const ATTACK_MS: f64 = 2.0;
 pub const HOLD_MS: f64 = 20.0;
+/// -120 dB. A closing gate snaps to zero below this: the exponential would otherwise decay for ever, into
+/// subnormal numbers that are very slow to multiply.
+const CLOSED_GAIN: f64 = 1e-6;
 
 pub struct NoiseGate {
     sr: f64,
@@ -37,14 +40,21 @@ impl NoiseGate {
         self.is_open
     }
 
+    /// Measures `data` and gates it in place.
     pub fn process(&mut self, data: &mut [f32], threshold_db: f64, release_ms: f64) {
+        self.update(data, threshold_db, release_ms);
+        self.apply(data);
+    }
+
+    /// Advances the gate by one block, deciding from the level of `data`, which is not changed.
+    pub fn update(&mut self, data: &[f32], threshold_db: f64, release_ms: f64) {
         if data.is_empty() {
             return;
         }
         let n = data.len();
         let dt_ms = 1000.0 * n as f64 / self.sr;
 
-        for &s in data.iter() {
+        for &s in data {
             self.level.push(f64::from(s));
         }
         let target = if self.level.level_db() > threshold_db {
@@ -64,7 +74,13 @@ impl NoiseGate {
             (-dt_ms / release_ms.max(1e-3)).exp()
         };
         self.gain = alpha * self.gain + (1.0 - alpha) * target;
+        if target == 0.0 && self.gain < CLOSED_GAIN {
+            self.gain = 0.0;
+        }
+    }
 
+    /// Applies the gain the last `update` decided.
+    pub fn apply(&self, data: &mut [f32]) {
         let gain = self.gain as f32;
         for s in data.iter_mut() {
             *s *= gain;

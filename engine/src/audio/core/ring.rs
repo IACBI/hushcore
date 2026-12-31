@@ -25,8 +25,13 @@ impl RingBounds {
     /// Above this *smoothed* margin one sample is skipped per callback. It bounds latency both for a
     /// fast capture clock and for an unlucky start phase (the steady margin can sit anywhere within one
     /// packet of the target, depending on where the render instant falls between capture packets).
+    ///
+    /// With a cushion the bound is a whole packet above it. Jitter moves the margin by one packet between
+    /// callbacks, and `plan_render` holds a sample whenever the low end of that range dips below the cushion,
+    /// so a tighter bound would skip samples at one end while the hold adds them back at the other.
     pub fn high(&self, cushion: usize) -> usize {
-        cushion + self.target + self.capture / 2
+        let range = if cushion > 0 { self.capture } else { self.capture / 2 };
+        cushion + self.target + range
     }
 
     /// Above this margin the oldest frames are dropped at once (a stall or a long burst).
