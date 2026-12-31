@@ -1,6 +1,8 @@
 """HQ AI for the Python engine. The network itself is tested in engine/tests/hq_ai.rs."""
+import importlib.util
 import os
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +10,14 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from config import DEFAULT_SETTINGS  # noqa: E402
 from hq_ai import FRAME, HqAiProcess  # noqa: E402
+
+# Loaded under its own name: test_api.py replaces sys.modules["audio_processor"] with a stub.
+_spec = importlib.util.spec_from_file_location(
+    "hq_ai_audio_processor", Path(__file__).resolve().parents[1] / "audio_processor.py")
+ap = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ap)
 
 ENGINE_DIR = Path(__file__).resolve().parents[2] / "engine"
 ENGINE = ENGINE_DIR / "target" / "release" / ("hushcore-engine.exe" if sys.platform == "win32" else "hushcore-engine")
@@ -27,8 +36,10 @@ for _ in range(3):
 
 def _fake(tmp_path, code):
     script = tmp_path / "engine.py"
-    script.write_text(code)
-    return [sys.executable, str(script)]
+    # The python.exe of a venv only starts another process, which would survive it.
+    env_site = "import sys; sys.path[:0] = " + repr([p for p in sys.path if "site-packages" in p]) + "\n"
+    script.write_text(env_site + code)
+    return [getattr(sys, "_base_executable", sys.executable), str(script)]
 
 
 def test_frames_strength_and_reset_reach_the_process(tmp_path):
@@ -54,6 +65,33 @@ def test_an_engine_that_never_answers_is_stopped(tmp_path, monkeypatch):
         HqAiProcess(_fake(tmp_path, "import time; time.sleep(60)"))
 
 
+def test_the_python_engine_works_with_an_engine_without_hq_ai(tmp_path):
+    processor = ap.AudioProcessor(dict(DEFAULT_SETTINGS), _fake(tmp_path, "import sys; sys.exit(1)"))
+    assert processor.df_available is False
+
+
+def test_a_new_start_brings_hq_ai_back(tmp_path, monkeypatch):
+    processor = ap.AudioProcessor(dict(DEFAULT_SETTINGS), _fake(tmp_path, FAKE_ENGINE))
+    processor.deep_filter.kill()
+    processor._process_frame(np.zeros(FRAME, dtype=np.float32), {**DEFAULT_SETTINGS, "ns_mode": "high"})
+    assert processor.df_available is False
+    monkeypatch.setattr(processor, "_find_device_idx", lambda *a, **k: 1 / 0)  # no devices in this test
+    assert processor.start() is False
+    assert processor.df_available is True
+    processor.deep_filter.close()
+
+
+def test_stop_ends_a_hung_process(tmp_path):
+    hangs = FAKE_ENGINE.replace("range(3)", "range(1)") + "import time\ntime.sleep(60)\n"
+    processor = ap.AudioProcessor(dict(DEFAULT_SETTINGS), _fake(tmp_path, hangs))
+    frame = np.zeros(FRAME, dtype=np.float32)
+    processor.processor_thread = threading.Thread(
+        target=processor._process_frame, args=(frame, {**DEFAULT_SETTINGS, "ns_mode": "high"}), daemon=True)
+    processor.processor_thread.start()
+    processor.stop()
+    assert processor._stuck_thread is None
+
+
 @pytest.mark.skipif(not ENGINE.is_file(), reason="the native engine is not built")
 def test_the_real_engine_matches_the_original_network():
     golden = ENGINE_DIR / "tests" / "golden"
@@ -72,10 +110,7 @@ def test_the_real_engine_matches_the_original_network():
 
 @pytest.mark.skipif(not ENGINE.is_file(), reason="the native engine is not built")
 def test_the_python_engine_uses_it():
-    from audio_processor import AudioProcessor
-    from config import DEFAULT_SETTINGS
-
-    processor = AudioProcessor(dict(DEFAULT_SETTINGS), [str(ENGINE)])
+    processor = ap.AudioProcessor(dict(DEFAULT_SETTINGS), [str(ENGINE)])
     try:
         assert processor.df_available
         cfg = {**DEFAULT_SETTINGS, "ns_mode": "high", "ns_high_strength": 1.0}

@@ -732,7 +732,7 @@ def _start_server():
 def _shut_down_audio():
     """Save the settings and stop the engine. Returns False if that takes longer than EXIT_TIMEOUT_S.
 
-    A start that hangs in an audio driver, or a model that is still loading, holds the locks this
+    A start that hangs in an audio driver, or a plugin that is still loading, holds the locks this
     needs. Neither may keep the app from exiting.
     """
     def clean_up():

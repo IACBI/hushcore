@@ -25,7 +25,9 @@ class HqAiProcess:
         self._forget = False
         self._process = subprocess.Popen(
             [*command, "denoise"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            # Ctrl+C in the terminal is for the backend. This process ends when the pipe closes.
+            start_new_session=True)
         # An engine from before HQ AI exits at once. The timer is for one that does something else.
         watchdog = threading.Timer(_FIRST_REPLY_TIMEOUT_S, self._process.kill)
         watchdog.daemon = True
@@ -60,6 +62,10 @@ class HqAiProcess:
             self.close()
             raise
         return self._reply.astype(np.float32)
+
+    def kill(self):
+        """End the process from any thread. A `process` that waits for it raises."""
+        self._process.kill()
 
     def close(self):
         self._process.kill()

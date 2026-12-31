@@ -56,9 +56,9 @@ run.bat
 
 It does the following:
 
-1. Builds the dashboard into `backend\static`. This happens only when that folder is missing or you pass `--rebuild`.
+1. Builds the dashboard into `backend\static`. This happens when that folder is missing or older than `frontend`, or when you pass `--rebuild`.
 2. Creates `venv`, or creates it again when its Python was removed, and installs `backend\requirements.txt`. Packages are installed again only when that file changes.
-3. Builds the native engine with `cargo` if Rust is installed and no engine binary exists yet. Without Rust it continues with the Python engine.
+3. Builds the native engine with `cargo` if Rust is installed and there is no engine binary yet, or only one from before HQ AI was part of it. Without Rust it continues with the Python engine.
 4. Starts the backend and opens `http://127.0.0.1:8000`.
 
 | Option | Effect |
@@ -94,7 +94,7 @@ Physical mic -> HushCore -> HushCore Sink
 
 If a device disappears while the engine runs, the dashboard shows **Reconnecting to the audio device...** and the engine reopens the devices as soon as they are back.
 
-**Noise suppression.** Eco DSP is always available. HQ AI removes more noise; it needs the native engine and a 48 kHz sample rate, and otherwise Eco DSP is used instead. With a VST3 plugin on, the Python engine borrows it from the native one. The **HQ AI** readout shows whether it is active. Compared with Eco DSP it adds about 35 ms of latency, and it uses about 5 % of one core of a Core i5-11400H. If you update HushCore and keep an older engine, run `run.bat --rebuild` or `./run.sh --rebuild` once.
+**Noise suppression.** Eco DSP is always available. HQ AI removes more noise; it needs the native engine and a 48 kHz sample rate, and otherwise Eco DSP is used instead. With a VST3 plugin on, the Python engine borrows it from the native one. The **HQ AI** readout shows whether it is active. Compared with Eco DSP it adds about 35 ms of latency, and it uses about 5 % of one core of a Core i5-11400H.
 
 **Signal chain.** input gain, noise suppression, noise gate, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
 
@@ -194,9 +194,9 @@ run.bat
 
 Bu dosya şunları yapar:
 
-1. Paneli `backend\static` klasörüne derler. Bu yalnızca klasör yoksa ya da `--rebuild` verildiğinde yapılır.
+1. Paneli `backend\static` klasörüne derler. Bu, klasör yoksa, `frontend` klasöründen eskiyse ya da `--rebuild` verildiğinde yapılır.
 2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve `backend\requirements.txt` dosyasını yükler. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur.
-3. Rust kuruluysa ve henüz motor ikilisi yoksa yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
+3. Rust kuruluysa ve motor ikilisi yoksa ya da HQ AI'ı içermeyen eski bir sürümse yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
 4. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
 
 | Seçenek | Etkisi |
@@ -232,7 +232,7 @@ Physical mic -> HushCore -> HushCore Sink
 
 Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio device...** yazısını gösterir ve aygıt geri geldiğinde motor ona yeniden bağlanır.
 
-**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI gürültüyü daha iyi temizler; yerel motoru ve 48 kHz örnekleme hızını ister, bunlar yoksa yerine Eco DSP çalışır. Bir VST3 eklentisi açıkken Python motoru HQ AI'ı yerel motordan ödünç alır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. Eco DSP'ye göre yaklaşık 35 ms gecikme ekler ve Core i5-11400H'de tek çekirdeğin yaklaşık %5'ini kullanır. HushCore'u güncelleyip eski motoru kullanmaya devam ediyorsanız bir kez `run.bat --rebuild` ya da `./run.sh --rebuild` çalıştırın.
+**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI gürültüyü daha iyi temizler; yerel motoru ve 48 kHz örnekleme hızını ister, bunlar yoksa yerine Eco DSP çalışır. Bir VST3 eklentisi açıkken Python motoru HQ AI'ı yerel motordan ödünç alır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. Eco DSP'ye göre yaklaşık 35 ms gecikme ekler ve Core i5-11400H'de tek çekirdeğin yaklaşık %5'ini kullanır.
 
 **Sinyal zinciri.** Giriş kazancı, gürültü engelleme, gate, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
 

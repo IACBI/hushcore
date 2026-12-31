@@ -5,11 +5,11 @@
 #   --rebuild   Rebuild the dashboard and the native engine even when they already exist.
 #   --help      Show this help and exit.
 #
-# Without options: the dashboard is built only when backend/static is missing, venv is created
+# Without options: the dashboard is built when backend/static is missing or older than frontend, venv is created
 # once (and again when its Python no longer runs), backend/requirements.txt is installed again only
 # when it changes.
-# The native audio engine is built with cargo only when no engine binary exists yet, or with
-# --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
+# The native audio engine is built with cargo only when no engine binary exists yet or the existing
+# one is from before HQ AI was part of it, or with --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
 # hushcore-engine.old-N after a successful build. Without Rust the Python engine is used.
 set -euo pipefail
 
@@ -83,6 +83,13 @@ engine_present() {
     [ -f "backend/bin/$ENGINE_NAME" ] || [ -f "engine/target/release/$ENGINE_NAME" ]
 }
 
+# An engine that has HQ AI ends without an error here, because its input is empty.
+engine_is_old() {
+    local engine="engine/target/release/$ENGINE_NAME"
+    [ ! -f "backend/bin/$ENGINE_NAME" ] || engine="backend/bin/$ENGINE_NAME"
+    [ -f "$engine" ] && ! "$engine" denoise </dev/null >/dev/null 2>&1
+}
+
 # The backend prefers backend/bin, so an engine there would hide the one just built.
 set_aside_old_engine() {
     [ -f "backend/bin/$ENGINE_NAME" ] || return 0
@@ -110,6 +117,9 @@ echo
 echo "[1/3] Dashboard"
 if [ "$FLAG_REBUILD" = 1 ] || [ ! -f backend/static/index.html ]; then
     build_dashboard
+elif ! python3 scripts/dashboard_is_current.py; then
+    echo "The dashboard in backend/static is older than its source."
+    (build_dashboard) || echo "[WARNING] The dashboard could not be built again. The older one is used, which may not know every feature."
 else
     echo "Already built in backend/static. Use --rebuild to build it again."
 fi
@@ -140,7 +150,12 @@ fi
 
 echo
 echo "Native audio engine (optional)"
-if [ "$FLAG_REBUILD" = 1 ] || ! engine_present; then
+old_engine=0
+if engine_is_old; then
+    old_engine=1
+    echo "The native engine is from an older version without HQ AI."
+fi
+if [ "$FLAG_REBUILD" = 1 ] || [ "$old_engine" = 1 ] || ! engine_present; then
     if command -v cargo >/dev/null 2>&1; then
         echo "Building the native engine with cargo (release)..."
         # The backend looks in engine/target, whatever CARGO_TARGET_DIR or a cargo config says.
@@ -151,6 +166,7 @@ if [ "$FLAG_REBUILD" = 1 ] || ! engine_present; then
         fi
     elif engine_present; then
         echo "[WARNING] Rust (cargo) was not found, so the native engine was not rebuilt."
+        [ "$old_engine" = 0 ] || echo "[WARNING] HQ AI needs a new engine. Install Rust from https://rustup.rs/ or download the engine, see README.md."
     else
         echo "Rust (cargo) was not found, so the Python engine will be used, without HQ AI."
         echo "Install Rust from https://rustup.rs/ to enable the native engine. This is optional."

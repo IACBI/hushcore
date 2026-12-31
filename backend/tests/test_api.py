@@ -36,6 +36,7 @@ class FakeAudioProcessor:
 
     def __init__(self, settings, engine_command=None):
         self.settings = settings
+        self.engine_command = engine_command
         self.running = threading.Event()
         self.calls = []
         self.vst_plugin = None
@@ -841,12 +842,14 @@ def test_backend_starts_with_the_native_engine_when_portaudio_finds_no_sound_ser
     assert app_env._engine_name(app_env.processor) == "native"
 
 
-def test_hq_ai_runs_in_the_native_engine_unless_a_plugin_needs_python(native_api, api):
+def test_hq_ai_runs_in_the_native_engine_unless_a_plugin_needs_python(native_api, api, app_env):
     assert api.post("/api/engine", json={"engine": "auto"}).json()["active"] == "native"
     api.post("/api/settings", json={"key": "ns_mode", "value": "high"})
     assert api.get("/api/engine").json()["active"] == "native"
+    app_env._python_engine = None
     api.post("/api/settings", json={"key": "vst_enabled", "value": True})
     assert api.get("/api/engine").json()["active"] == "python"
+    assert app_env.processor.engine_command == app_env._native_command(), "the Python engine borrows HQ AI from it"
     api.post("/api/settings", json={"key": "vst_enabled", "value": False})
     assert api.get("/api/engine").json()["active"] == "native"
 
