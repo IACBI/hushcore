@@ -19,6 +19,9 @@ All notable changes to HushCore are listed here, newest first. The format follow
   supported Python version works, and HQ AI no longer needs the Python engine. With a VST3 plug-in on, the Python
   engine borrows it from the native one. The launchers build a new engine when the existing one has no HQ AI yet.
   To get the disk space of PyTorch back, delete the `venv` folder; the next start creates it again.
+- **One package per platform** in each release, with the dashboard, the engine and the virtual device. It needs only
+  Python. CI starts every package on its platform before a release. The licences of the included software are part
+  of it.
 - VST3 plug-ins that only take stereo work, and on Windows the path may be a bundle folder.
 - CI compares HQ AI with a recording made by the original network, on every platform.
 - CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests

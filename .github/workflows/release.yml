@@ -144,11 +144,28 @@ jobs:
           path: hushcore-plugin-*.zip
           if-no-files-found: error
 
-  publish:
-    needs: [engine, windows-driver, macos-plugin]
+  dashboard:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - name: Third-party licences
+        run: python3 scripts/third_party_licenses.py > THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dashboard
+          path: |
+            backend/static
+            THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+
+  package:
+    needs: [engine, windows-driver, macos-plugin, dashboard]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Tag matches the engine version
@@ -161,28 +178,94 @@ jobs:
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          path: artifacts
-          merge-multiple: true
-      - name: Linux virtual-device files
+          path: parts
+      - name: Component archives
         run: |
+          mkdir artifacts
+          mv parts/*/*.zip artifacts/
+          for engine in artifacts/hushcore-engine-*.zip; do zip -qj "$engine" parts/dashboard/THIRD-PARTY-LICENSES.txt; done
           # Keep the repository layout: install-virtual-mic.sh reads driver/linux two levels up.
           zip -qr "artifacts/hushcore-virtual-mic-${RELEASE_NAME}-linux.zip" driver/linux scripts/linux
+      - name: Packages for each platform
+        run: scripts/package-app.sh "$RELEASE_NAME" artifacts parts/dashboard
       - name: Checksums
         run: |
           cd artifacts
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           for f in *.zip; do unzip -tq "$f" > /dev/null || { echo "corrupt archive: $f" >&2; exit 1; }; done
-      - name: Keep the dry-run artifacts
-        if: ${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-dry-run
+          name: release-files
           path: artifacts/
+          if-no-files-found: error
+
+  # Starts each package as a user would, without building anything.
+  try-package:
+    needs: package
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-15
+            name: macos-universal
+          - os: ubuntu-24.04
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      HUSHCORE_NO_BROWSER: "1"
+      HUSHCORE_PORT: "8123"
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+      - name: Start the package
+        shell: bash
+        run: |
+          unzip -q "hushcore-${RELEASE_NAME}-${{ matrix.name }}.zip"
+          cd "hushcore-${RELEASE_NAME}-${{ matrix.name }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmd //c run.bat < /dev/null > launcher.log 2>&1 &
+          else
+            ./run.sh < /dev/null > launcher.log 2>&1 &
+          fi
+          for _ in $(seq 120); do
+            curl -fs "http://127.0.0.1:$HUSHCORE_PORT/api/health" > health.json && break
+            sleep 2
+          done
+          cat launcher.log
+          cat health.json
+          page=$(curl -fs "http://127.0.0.1:$HUSHCORE_PORT/")
+          grep -q "HUSHCORE_API_KEY" <<< "$page"
+          key=$(sed -n 's/.*HUSHCORE_API_KEY = "\([^"]*\)".*/\1/p' <<< "$page")
+          engine=$(curl -fs -H "X-API-Key: $key" "http://127.0.0.1:$HUSHCORE_PORT/api/engine")
+          echo "$engine"
+          grep -q '"active": *"native"' <<< "$engine"
+          if grep -E "Building|Compiling|older|WARNING. (HQ|Rust)|No module" launcher.log; then
+            echo "The package is not complete." >&2
+            exit 1
+          fi
+
+  publish:
+    needs: [package, try-package]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: artifacts
       - name: Draft release
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$RELEASE_NAME" artifacts/* --draft --verify-tag --title "HushCore $RELEASE_NAME" \
-            --notes "Engine binaries for Windows, macOS and Linux; the Windows driver (test-signed, needs attestation signing before public distribution); the macOS plug-in (ad-hoc signed, needs Developer ID signing and notarization); the Linux virtual-microphone files. Extract an archive and run its installer from the extracted folder, for example scripts/linux/install-virtual-mic.sh. See docs/SIGNING.md."
+            --notes "One package per platform (hushcore-$RELEASE_NAME-<platform>.zip) that needs only Python, and the engine and virtual-device files on their own. The Windows driver is test-signed and needs attestation signing before public distribution; the macOS plug-in is ad-hoc signed and needs Developer ID signing and notarization. See docs/SIGNING.md."

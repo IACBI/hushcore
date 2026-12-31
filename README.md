@@ -38,7 +38,7 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 
 - Windows 10 or 11 (the virtual microphone driver needs version 2004 or later), macOS 11 or newer, or a Linux desktop with PipeWire or PulseAudio. The launcher is `run.bat` on Windows and `run.sh` on macOS and Linux.
 - Python 3.10 or newer, on `PATH`.
-- Node.js 20.19+ or 22.12+ (Node 21 is not supported), only to build the dashboard. If `backend\static\index.html` already exists, the build is skipped and Node is not needed.
+- Node.js 20.19+ or 22.12+ (Node 21 is not supported), only to build the dashboard from source. If `backend\static\index.html` already exists, the build is skipped and Node is not needed.
 - The HushCore virtual device, to pass the processed voice to other apps (see Installation). On Linux, `libportaudio2` for the Python engine, and `libpulse-dev` and `pkg-config` to build the native one.
 - Optional, for the native engine: [Rust](https://rustup.rs/) (stable). Without it HushCore uses the Python engine and has no HQ AI. Or download the engine for your platform from the project's GitHub release and place it in `backend/bin`:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` contains `hushcore-engine.exe`; put it at `backend\bin\hushcore-engine.exe`.
@@ -48,7 +48,17 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 
 ### Installation
 
-On Windows, double-click `run.bat` in the project folder or run it from a terminal. On macOS and Linux, run `./run.sh`. Both take the same options.
+The simplest way is the package for your platform from the project's GitHub releases. It contains the dashboard, the native engine and the virtual device's installer, and needs only Python:
+
+| Platform | Package |
+| --- | --- |
+| Windows (x64) | `hushcore-<tag>-windows-x64.zip` |
+| macOS (Apple silicon and Intel) | `hushcore-<tag>-macos-universal.zip` |
+| Linux (x64) | `hushcore-<tag>-linux-x64.zip` |
+
+Extract it to a folder you can write to. To move to a newer package, copy `backend/settings.json` and `backend/user_presets.json` from the old folder. A checkout of the source works the same way, but builds the dashboard and the engine first.
+
+On Windows, double-click `run.bat` in the HushCore folder or run it from a terminal. On macOS and Linux, run `./run.sh`. Both take the same options.
 
 ```bat
 run.bat
@@ -176,7 +186,7 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 
 - Windows 10 veya 11 (sanal mikrofon sürücüsü için 2004 ya da sonrası), macOS 11 veya daha yeni ya da PipeWire veya PulseAudio kullanan bir Linux masaüstü. Başlatıcı Windows'ta `run.bat`, macOS ve Linux'ta `run.sh` dosyasıdır.
 - Python 3.10 veya daha yeni, `PATH` içinde.
-- Node.js 20.19+ ya da 22.12+ (Node 21 desteklenmez); yalnızca paneli derlemek için gerekir. `backend\static\index.html` zaten varsa derleme atlanır ve Node gerekmez.
+- Node.js 20.19+ ya da 22.12+ (Node 21 desteklenmez); yalnızca paneli kaynaktan derlemek için gerekir. `backend\static\index.html` zaten varsa derleme atlanır ve Node gerekmez.
 - İşlenmiş sesi diğer uygulamalara aktarmak için HushCore sanal aygıtı (bkz. Kurulum). Linux'ta Python motoru için `libportaudio2`, yerel motoru derlemek için `libpulse-dev` ve `pkg-config`.
 - İsteğe bağlı, yerel motor için: [Rust](https://rustup.rs/) (stable). Rust yoksa HushCore Python motorunu kullanır ve HQ AI çalışmaz. Ya da motoru platformunuza uygun olarak projenin GitHub sürümünden indirip `backend/bin` klasörüne koyabilirsiniz:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` içinde `hushcore-engine.exe` bulunur; `backend\bin\hushcore-engine.exe` olarak koyun.
@@ -186,7 +196,17 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 
 ### Kurulum
 
-Windows'ta proje klasöründeki `run.bat` dosyasına çift tıklayın ya da terminalden çalıştırın. macOS ve Linux'ta `./run.sh` çalıştırın; seçenekler aynıdır.
+En kolay yol, projenin GitHub sürümlerinden platformunuza ait paketi indirmektir. Panel, yerel motor ve sanal aygıtın kurulum betiği paketin içindedir; yalnızca Python gerekir:
+
+| Platform | Paket |
+| --- | --- |
+| Windows (x64) | `hushcore-<tag>-windows-x64.zip` |
+| macOS (Apple silicon ve Intel) | `hushcore-<tag>-macos-universal.zip` |
+| Linux (x64) | `hushcore-<tag>-linux-x64.zip` |
+
+Paketi yazma izniniz olan bir klasöre açın. Yeni bir pakete geçerken eski klasördeki `backend/settings.json` ve `backend/user_presets.json` dosyalarını kopyalayın. Kaynak kodu da aynı şekilde çalışır, yalnızca önce paneli ve motoru derler.
+
+Windows'ta HushCore klasöründeki `run.bat` dosyasına çift tıklayın ya da terminalden çalıştırın. macOS ve Linux'ta `./run.sh` çalıştırın; seçenekler aynıdır.
 
 ```bat
 run.bat

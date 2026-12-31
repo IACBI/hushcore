@@ -18,7 +18,8 @@ Run the installer from an elevated PowerShell in the repository, after building 
 
 ## Installing from a release
 
-Each release publishes one archive per component, plus `SHA256SUMS`. Compare the archive's hash with
+The package for your platform, `hushcore-<tag>-<platform>.zip`, contains everything below; run the script from
+its folder. Each release also publishes one archive per component, plus `SHA256SUMS`. Compare the archive's hash with
 its line in `SHA256SUMS` before extracting. Each archive keeps the repository layout, so run the script
 from the extracted folder:
 

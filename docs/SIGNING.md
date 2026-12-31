@@ -63,6 +63,7 @@ sign them. The state of each artifact in the current release:
 
 | Artifact | Signing state |
 | --- | --- |
+| `hushcore-<tag>-<platform>.zip` | contains the files below, in the same state |
 | `hushcore-engine-<tag>-windows-x64.zip`, `-macos-universal.zip`, `-linux-x64.zip` | not signed; not notarized |
 | `hushcore-driver-<tag>-windows-testsigned.zip` | test-signed; needs test signing on the machine and `-AllowTestSigned`; attestation signing still to do |
 | `hushcore-plugin-<tag>-macos-adhoc.zip` | ad-hoc signed; needs Developer ID signing and notarization |
