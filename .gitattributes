@@ -6,4 +6,5 @@ Makefile text eol=lf
 Dockerfile text eol=lf
 *.conf text eol=lf
 *.pa text eol=lf
+*.f32 binary
 tools/linux-docker/** text eol=lf

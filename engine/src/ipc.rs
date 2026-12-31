@@ -80,6 +80,8 @@ pub struct Status {
 pub enum Event {
     Ready {
         version: &'static str,
+        /// This build has HQ AI. It runs at 48 kHz; Eco DSP takes its place at other sample rates.
+        hq_ai: bool,
     },
     Devices {
         inputs: Vec<DeviceInfo>,

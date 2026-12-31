@@ -22,4 +22,7 @@ pub use pulse as platform;
 pub use self::core::{
     Controller, DeviceList, DeviceSummary, Diagnostics, SessionLinks, StartRequest, StreamMode, VirtualDeviceStatus,
 };
+/// Gives the calling thread the priority of audio work for as long as the result lives.
+#[cfg(windows)]
+pub use wasapi::com::MmcssGuard as PriorityGuard;
 pub use platform::{list_devices, probe, virtual_device, PlatformInit, Session};

@@ -54,7 +54,6 @@ impl Processor {
         let snapshot = self.controller.settings();
         self.chain.apply(&snapshot);
         self.applied_generation = generation;
-        self.shared.chain_latency_samples.store(self.chain.latency_samples(), Relaxed);
     }
 
     /// Processes one packet of `frames` mono frames. `fill(offset, dst)` writes frames
@@ -75,8 +74,10 @@ impl Processor {
             if self.shared.monitor_active.load(Relaxed) {
                 push_all(&mut self.monitor_out, &self.mono_out[..n]);
             }
+            self.chain.finish();
             done += n;
         }
+        self.shared.chain_latency_samples.store(self.chain.latency_samples(), Relaxed);
         self.shared.proc_ns.fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
         self.shared.proc_frames.fetch_add(frames as u64, Relaxed);
         if let Ok(mut mailbox) = self.shared.mailbox.try_lock() {

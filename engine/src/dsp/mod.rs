@@ -1,6 +1,6 @@
 //! Mono DSP chain, ported from backend/audio_processor.py `_process_frame`.
 //!
-//! Order: input gain -> gate detector -> noise suppression (eco) -> gate gain -> de-esser ->
+//! Order: input gain -> gate detector -> noise suppression (Eco DSP or HQ AI) -> gate gain -> de-esser ->
 //! 3-band EQ -> compressor -> exciter -> limiter -> output gain. The gate listens before the noise
 //! suppressor, so its threshold refers to the microphone level, but acts after it. The VST3 stage is not ported; the
 //! Python engine still hosts VST plugins.
@@ -16,9 +16,11 @@ pub mod deesser;
 pub mod exciter;
 pub mod eq;
 pub mod gate;
+pub mod hq;
 pub mod limiter;
 pub mod meter;
 pub mod ns;
+pub mod suppression;
 
 use compressor::DynamicsCompressor;
 use deesser::DeEsser;
@@ -27,7 +29,7 @@ use eq::Equalizer3Band;
 use gate::NoiseGate;
 use limiter::Limiter;
 use meter::SpectrumMeter;
-use ns::NoiseSuppressor;
+use suppression::{Choice, Suppression};
 
 pub const FFT_BINS: usize = 64;
 
@@ -68,9 +70,8 @@ pub struct Chain {
     sr: f64,
     input_gain: Gain,
     output_gain: Gain,
-    ns_on: bool,
-    ns_strength: f64,
-    ns: NoiseSuppressor,
+    ns_choice: Choice,
+    ns: Suppression,
     gate_on: bool,
     gate_threshold_db: f64,
     gate_release_ms: f64,
@@ -101,9 +102,8 @@ impl Chain {
             sr,
             input_gain: Gain::new(1.0),
             output_gain: Gain::new(1.0),
-            ns_on: true,
-            ns_strength: 0.8,
-            ns: NoiseSuppressor::new(sr, &mut planner),
+            ns_choice: Choice { hq: false, hq_strength: 1.0, eco_strength: 0.8 },
+            ns: Suppression::new(sr, &mut planner),
             gate_on: true,
             gate_threshold_db: -45.0,
             gate_release_ms: 150.0,
@@ -131,9 +131,12 @@ impl Chain {
         self.input_gain.target = num(f64::from(s.input_gain), 1.0, 0.0, 4.0);
         self.output_gain.target = num(f64::from(s.output_gain), 1.0, 0.0, 4.0);
 
-        // "high" uses the eco DSP until the native DeepFilterNet path exists, as in Python.
-        self.ns_on = matches!(s.ns_mode.as_str(), "eco" | "high");
-        self.ns_strength = num(f64::from(s.ns_eco_strength), 0.8, 0.0, 1.0);
+        let ns_on = matches!(s.ns_mode.as_str(), "eco" | "high");
+        self.ns_choice = Choice {
+            hq: s.ns_mode == "high",
+            hq_strength: num(f64::from(s.ns_high_strength), 1.0, 0.0, 1.0),
+            eco_strength: if ns_on { num(f64::from(s.ns_eco_strength), 0.8, 0.0, 1.0) } else { 0.0 },
+        };
 
         self.gate_on = s.gate_enabled;
         self.gate_threshold_db = num(f64::from(s.gate_threshold_db), -45.0, -80.0, 0.0);
@@ -192,15 +195,13 @@ impl Chain {
         }
         let gate_open = self.gate.is_open();
 
-        // "off" runs the STFT at zero strength instead of skipping it, so the latency is the same
+        // "off" runs Eco DSP at zero strength instead of skipping it, so the latency is the same
         // in both states and toggling does not click.
-        let strength = if self.ns_on { self.ns_strength } else { 0.0 };
-        self.ns.process(out, strength);
-
-        // The gate acts only now: gated silence in the suppressor's input would reset its noise estimate and
-        // leave the first 1.5 s of every phrase unsuppressed. The gain leads the audio by the suppressor's
-        // delay (5.3 ms at 48 kHz), which opens the gate just ahead of an onset; the hold covers the close.
-        self.gate.apply(out);
+        //
+        // The gate acts only after the suppressor: gated silence in the suppressor's input would reset its noise
+        // estimate and leave the first 1.5 s of every phrase unsuppressed. The gain leads the audio by the delay
+        // of Eco DSP (5.3 ms at 48 kHz), which opens the gate just ahead of an onset; the hold covers the close.
+        self.ns.process(out, self.ns_choice, &mut self.gate);
 
         if self.deesser_on {
             self.deesser.process(out);
@@ -241,14 +242,22 @@ impl Chain {
         self.metrics.clipping = self.clip_hold > 0;
     }
 
+    /// Does the work that the output of the last `process` did not need yet: the network of HQ AI. Call it once
+    /// that output has been passed on, so that the network's time does not make the audio late. Without this
+    /// call the next `process` does the work.
+    pub fn finish(&mut self) {
+        self.ns.finish();
+    }
+
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
     }
 
-    /// Algorithmic latency of the chain in samples (the noise suppressor's STFT delay; the other
-    /// stages are zero-delay). 255 samples: 5.3 ms at 48 kHz, 5.8 ms at 44.1 kHz.
+    /// Algorithmic latency of the chain in samples: that of the suppressor in use, because the other stages
+    /// have none. Eco DSP and "off" take 255 samples (5.3 ms at 48 kHz), HQ AI 1920 to 2399 (40 to 50 ms)
+    /// depending on the block lengths. Changes in `process`, not in `apply`.
     pub fn latency_samples(&self) -> u32 {
-        ns::LATENCY_SAMPLES as u32
+        self.ns.latency_samples() as u32
     }
 
     /// Sample rate the chain was built for, in Hz.
