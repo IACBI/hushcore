@@ -278,6 +278,31 @@ def test_hand_edited_settings_are_sanitized(tmp_path, monkeypatch):
     assert "bogus_key" not in loaded
 
 
+@pytest.mark.parametrize("stored, review", [
+    ({"input_gain": 2.0}, True),  # saved before the native engine's gain was corrected
+    ({"input_gain": 1.0}, False),
+    ({"input_gain": 0.0}, False),
+    ({"input_gain": 2.0, "input_gain_review": False}, False),
+    ({"input_gain": 2.0, "input_gain_review": True}, True),
+])
+def test_old_input_gain_is_kept_and_marked_for_review(tmp_path, monkeypatch, stored, review):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", str(path))
+    settings = config.load_settings()
+    assert settings["input_gain"] == stored["input_gain"]
+    assert settings["input_gain_review"] is review
+    assert "input_gain_review" not in presets.DSP_KEYS
+
+
+def test_setting_the_input_gain_answers_the_review(api, app_env):
+    app_env.settings.update(input_gain=2.0, input_gain_review=True)
+    api.post("/api/settings", json={"key": "output_gain", "value": 2.0})
+    assert app_env.settings["input_gain_review"] is True
+    resp = api.post("/api/settings", json={"key": "input_gain", "value": 2.0})
+    assert resp.json()["settings"]["input_gain_review"] is False
+
+
 def test_corrupt_settings_file_falls_back_to_defaults(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
     path.write_text("{not json", encoding="utf-8")

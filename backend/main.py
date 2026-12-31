@@ -371,6 +371,8 @@ def apply_setting(key, value, *, persist=True, defer_save=False):
         previous_val = settings[key]
         engine_before = _desired_engine()
         settings[key] = coerced_val
+        if key == "input_gain":
+            settings["input_gain_review"] = False  # any choice of a gain answers the question
         try:
             started = _push_setting(key, coerced_val, previous_val, _desired_engine() != engine_before)
         except EngineUnavailableError as e:

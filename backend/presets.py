@@ -19,6 +19,7 @@ NON_DSP_KEYS = frozenset({
     "monitor_enabled",
     "input_gain",
     "output_gain",
+    "input_gain_review",
     "buffer_size",
     "audio_mode",
     "vst_path",

@@ -202,7 +202,7 @@ function range(key, id, fmt, opts = {}) {
 
 const syncTone = () => syncToneSlider();
 const RANGE_CONTROLS = [
-    range('input_gain', 'input-gain', fmtGain),
+    range('input_gain', 'input-gain', fmtGain, { onInput: () => endGainReview() }),
     range('output_gain', 'output-gain', fmtGain),
     range(strengthKey, 'easy-ns', fmtPct, {
         ...PERCENT,
@@ -355,7 +355,37 @@ function renderSettings() {
     renderEffectTabs();
     renderVstStatus();
     renderEngineMode();
+    renderGainReview();
     updateActivePreset();
+}
+
+// Older native engines applied the input gain twice, so 2x sounded like 4x.
+const formerGain = () => Math.min(settings.input_gain ** 2, 4);
+
+function renderGainReview() {
+    const box = $('gain-review');
+    box.hidden = !(settings.input_gain_review && live && live.engine === 'native');
+    if (box.hidden) return;
+    const now = fmtGain(settings.input_gain);
+    const before = fmtGain(settings.input_gain ** 2);
+    const limited = settings.input_gain ** 2 > 4 ? ', the maximum' : '';
+    setText($('gain-review-text'),
+        `Input gain used to be applied twice, so your ${now} sounded like ${before}. It is now exactly ${now}.`);
+    setText($('gain-review-raise'), `Set ${fmtGain(formerGain())}${limited}`);
+    setText($('gain-review-keep'), `Keep ${now}`);
+}
+
+// The backend ends the review itself when it receives an input gain.
+function endGainReview() {
+    settings.input_gain_review = false;
+    renderGainReview();
+}
+
+function answerGainReview(gain) {
+    $('input-gain-slider').focus(); // the button that had it is about to go
+    settings.input_gain_review = false;
+    // Sent even if unchanged here: another tab may have set something else.
+    changeSetting('input_gain', gain);
 }
 
 function renderGateMarker() {
@@ -578,6 +608,7 @@ function onMetrics(m) {
     if (!before || before.engine !== m.engine || before.df_available !== m.df_available || before.sample_rate !== m.sample_rate) {
         renderNoiseInfo();
         for (const c of RANGE_CONTROLS) if (c.key === strengthKey) renderRange(c);
+        renderGainReview();
     }
     if (vstState.loaded !== Boolean(m.vst_loaded) || vstState.failed !== Boolean(m.vst_failed)) {
         vstState = { loaded: Boolean(m.vst_loaded), failed: Boolean(m.vst_failed) };
@@ -1015,6 +1046,8 @@ function setupControls() {
 
     for (const c of CHECK_CONTROLS) c.el.addEventListener('change', () => changeSetting(c.key, c.el.checked));
     for (const c of RANGE_CONTROLS) bindRange(c);
+    $('gain-review-raise').addEventListener('click', () => answerGainReview(formerGain()));
+    $('gain-review-keep').addEventListener('click', () => answerGainReview(settings.input_gain));
     dom.easyToneSlider.addEventListener('input', () => applyToneStep(Number(dom.easyToneSlider.value)));
 
     for (const btn of document.querySelectorAll('[data-preset]')) {

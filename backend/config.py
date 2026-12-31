@@ -15,6 +15,9 @@ DEFAULT_SETTINGS = {
     "monitor_enabled": False,
     "input_gain": 1.0,
     "output_gain": 1.0,
+    # True until the user has decided about a gain saved by a version whose native engine applied it
+    # twice. The dashboard asks; changing the loudness unasked could be painful.
+    "input_gain_review": False,
 
     # Noise Suppression
     "ns_mode": "eco",  # "off", "eco", "high"
@@ -214,6 +217,8 @@ def load_settings():
             settings[key] = coerced
         else:
             logger.warning("Ignoring stored setting: %s", error)
+    if "input_gain_review" not in stored:
+        settings["input_gain_review"] = settings["input_gain"] not in (0.0, 1.0)
     return settings
 
 
