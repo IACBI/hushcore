@@ -5,6 +5,15 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+### Fixed
+
+- **Short dropouts after starting** on Windows. About one start in ten met the microphone's packets at the same moment
+  as the output's requests, and every packet that came slightly late was replaced by silence although the sound card
+  still had 12 ms to play. In 40 measured starts there is no dropout any more, and none from drifting clocks in
+  the simulation, without added latency.
+- Outputs that hold no spare audio (exclusive mode, macOS, Linux) recover from such a start within 0.2 seconds instead
+  of 2.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added

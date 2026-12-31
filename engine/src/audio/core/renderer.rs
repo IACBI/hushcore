@@ -9,6 +9,16 @@ use rtrb::Consumer;
 use super::ring::{plan_render, smooth, Control, Cushion, RingBounds};
 use super::state::Shared;
 
+/// What `RingRenderer::render` did with the device's buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rendered {
+    /// Frames of audio written, from offset 0.
+    pub audio: usize,
+    /// Frames to hand to the device; the caller fills `audio..frames` with silence. Without slack this is all
+    /// that the device wanted.
+    pub frames: usize,
+}
+
 pub struct RingRenderer {
     consumer: Consumer<f32>,
     shared: Arc<Shared>,
@@ -40,12 +50,11 @@ impl RingRenderer {
         self.consumer
     }
 
-    /// Produces `wanted` frames. Audio goes out through `write(offset, samples)` in order, starting at
-    /// offset 0; the return value is how many frames were written. The caller fills the rest of the
-    /// device buffer (frames `written..wanted`) with silence.
-    pub fn render(&mut self, wanted: usize, mut write: impl FnMut(usize, &[f32])) -> usize {
+    /// Produces up to `wanted` frames. Audio goes out through `write(offset, samples)` in order, starting at
+    /// offset 0.
+    pub fn render(&mut self, wanted: usize, mut write: impl FnMut(usize, &[f32])) -> Rendered {
         if wanted == 0 {
-            return 0;
+            return Rendered { audio: 0, frames: 0 };
         }
         let queued = self.consumer.slots();
         let margin = queued as f32 - wanted as f32;
@@ -117,7 +126,7 @@ impl RingRenderer {
             self.fill_frames = smooth(self.fill_frames, fill);
             self.shared.render_fill_bits.store(self.fill_frames.to_bits(), Relaxed);
         }
-        written
+        Rendered { audio: written, frames: wanted - plan.short }
     }
 }
 
@@ -139,7 +148,7 @@ mod tests {
     fn collect(r: &mut RingRenderer, wanted: usize) -> (Vec<f32>, usize) {
         let mut out = vec![f32::NAN; wanted];
         let written = r.render(wanted, |offset, samples| out[offset..offset + samples.len()].copy_from_slice(samples));
-        (out, written)
+        (out, written.audio)
     }
 
     #[test]
@@ -173,6 +182,19 @@ mod tests {
     }
 
     #[test]
+    fn a_device_with_slack_gets_less_instead_of_silence() {
+        let (mut p, c) = RingBuffer::new(8192);
+        let shared = Arc::new(Shared::new(false));
+        let mut r = RingRenderer::new(c, shared.clone(), true, false, RingBounds::new(0, 480).with_slack(546));
+        assert_eq!(r.render(480, |_, _| panic!("nothing is queued")), Rendered { audio: 0, frames: 0 });
+        for _ in 0..960 {
+            p.push(0.5).unwrap();
+        }
+        assert_eq!(r.render(960, |_, _| {}), Rendered { audio: 960, frames: 960 });
+        assert_eq!(shared.counts.underruns.load(Relaxed), 0);
+    }
+
+    #[test]
     fn overflow_discards_the_oldest() {
         let (mut r, shared) = setup(3000);
         let (out, written) = collect(&mut r, 480);
@@ -188,6 +210,6 @@ mod tests {
         drop(p);
         let shared = Arc::new(Shared::new(true));
         let mut r = RingRenderer::new(c, shared, true, true, RingBounds::new(1, 160));
-        assert_eq!(r.render(160, |_, _| panic!("muted output must not write")), 0);
+        assert_eq!(r.render(160, |_, _| panic!("muted output must not write")), Rendered { audio: 0, frames: 160 });
     }
 }

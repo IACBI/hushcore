@@ -43,13 +43,17 @@ The engine's output differs from PyTorch's by 3.5e-8 RMS at a signal level of 9.
 | 5 × 9 s, HQ AI | 65.0 ms | 5.9 % / 9.1 % | 0 in four runs, 30 in one |
 | 8 s exclusive mode (3.33 ms periods), Eco DSP | 15.3 ms | 0.7 % / 0.9 % | 0 |
 | 8 s exclusive mode, HQ AI | 50.0 ms | 6.0 % / 8.7 % | 0 |
+| 40 × 1.6 s, Eco DSP and HQ AI in turn, unreleased | – | – | 0 in all runs; 7 had packets after their callback |
+| 3 × 4 s, DSP off, unreleased | 30.3 ms | 0.5 % / 0.8 % | 0 |
+| 3 × 4 s, HQ AI, unreleased | 64.9–71.4 ms | 8.1 % / 10.6 % | 0 |
 
 Runs marked *before the fill fix* reported the ring fill before the render callback's take, which
 counted the frames just handed to the device twice; the estimate now uses the time-average queue
 depth (the midpoint before and after each callback), about half a render period (5 ms) lower. The
 start phase (where the render instant falls between capture packets) decides whether the ring runs dry in the
 first seconds, as in the two runs with xruns above, and moves the result by up to
-half a capture packet; the smoothed-margin trim keeps that bound, where the old policy allowed a
+half a capture packet. The unreleased engine lets the device play from its own buffer then (see the ring policy in
+[ARCHITECTURE.md](ARCHITECTURE.md)), so such a start no longer has xruns; the smoothed-margin trim keeps that bound, where the old policy allowed a
 full packet.
 
 The running estimate is capture period + render period + ring fill + the DSP chain's look-ahead
@@ -100,5 +104,7 @@ noted, 10 simulated minutes (60 s for the 1 % cases):
 | render 1 % slow (broken device) | 0 | 56.9 ms |
 
 Before the margin-based policy, 300 ppm fast produced an underrun about every 33 s, and capture
-3 ms with render 10 ms underran 19,885 times in 10 minutes. One-sample slew corrects up to 0.2 %
+3 ms with render 10 ms underran 19,885 times in 10 minutes. The table is for an output without slack. With the slack of
+a shared Windows stream there is no gap at any start phase, with drift up to 300 ppm and jitter up to 6 ms, and the queue
+stays below 26 ms (`a_device_with_slack_never_gaps`). One-sample slew corrects up to 0.2 %
 of drift; devices that are 1 % off stay bounded but audibly glitch.

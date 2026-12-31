@@ -4,6 +4,9 @@
 //! right now. Measuring against `wanted` (not the raw fill) keeps the policy correct when the
 //! capture and render periods differ, because the raw fill at render time naturally includes one
 //! render period plus a capture-packet sawtooth.
+//!
+//! A device whose buffer is longer than its period still holds audio when it asks for more. What it holds beyond
+//! the next period is the *slack*: while a capture packet is late, the device plays from it instead of the ring.
 
 /// Fixed geometry of a capture-to-render ring, in mono frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,12 +17,18 @@ pub struct RingBounds {
     pub capture: usize,
     /// Upper bound for the adaptive cushion (see `Cushion`).
     pub cushion_max: usize,
+    /// Frames that may be missing in the device's buffer after a callback without a gap in the sound.
+    pub slack: usize,
 }
 
 impl RingBounds {
     pub fn new(prefill_frames: usize, capture_frames: usize) -> Self {
         let capture = capture_frames.max(1);
-        Self { target: prefill_frames.max(1), capture, cushion_max: capture }
+        Self { target: prefill_frames.max(1), capture, cushion_max: capture, slack: 0 }
+    }
+
+    pub fn with_slack(self, slack: usize) -> Self {
+        Self { slack, ..self }
     }
 
     /// Above this *smoothed* margin one sample is skipped per callback. It bounds latency both for a
@@ -29,9 +38,19 @@ impl RingBounds {
     /// With a cushion the bound is a whole packet above it. Jitter moves the margin by one packet between
     /// callbacks, and `plan_render` holds a sample whenever the low end of that range dips below the cushion,
     /// so a tighter bound would skip samples at one end while the hold adds them back at the other.
+    ///
+    /// The slack holds the cushion first, and only the rest of the cushion lengthens the queue.
     pub fn high(&self, cushion: usize) -> usize {
-        let range = if cushion > 0 { self.capture } else { self.capture / 2 };
-        cushion + self.target + range
+        let half = self.capture / 2;
+        let range = if cushion > 0 { (cushion + self.capture).saturating_sub(self.slack).max(half) } else { half };
+        self.target + range
+    }
+
+    /// Below this smoothed margin one sample is held per callback, so that the slack can take the next packet that
+    /// comes too late. Drift makes one late for good, jitter only now and then. `None` when the slack is too
+    /// small for a whole packet; then the cushion alone does this.
+    pub fn low(&self) -> Option<f32> {
+        (self.slack >= self.capture).then_some(self.capture as f32 - self.slack as f32)
     }
 
     /// Above this margin the oldest frames are dropped at once (a stall or a long burst).
@@ -58,6 +77,8 @@ pub struct RenderPlan {
     pub repeat: usize,
     /// Frames filled with silence because the ring ran dry.
     pub silence: usize,
+    /// Frames left empty in the device's buffer, within its slack.
+    pub short: usize,
 }
 
 impl RenderPlan {
@@ -76,7 +97,7 @@ pub struct Control {
     pub smoothed_margin: f32,
 }
 
-/// `available` queued samples, `wanted` frames the device needs now.
+/// `available` queued samples, `wanted` frames the device has room for now.
 pub fn plan_render(available: usize, wanted: usize, bounds: RingBounds, control: Control) -> RenderPlan {
     let cushion = control.cushion;
     let keep = wanted + cushion + bounds.target;
@@ -96,13 +117,16 @@ pub fn plan_render(available: usize, wanted: usize, bounds: RingBounds, control:
     let mut want = wanted;
     let mut repeat = 0;
     // Holding one sample stretches the queue by one frame; it applies only while audio is queued.
-    if wanted > 1 && queued > 0 && queued < wanted + cushion {
+    let low = bounds.low().is_some_and(|low| control.smoothed_margin < low);
+    if wanted > 1 && queued > 0 && (low || queued + bounds.slack < wanted + cushion) {
         repeat = 1;
         want = wanted - 1;
     }
 
     let take = queued.min(want);
-    RenderPlan { discard, slew_drop, take, repeat, silence: want - take }
+    let missing = want - take;
+    let short = missing.min(bounds.slack);
+    RenderPlan { discard, slew_drop, take, repeat, silence: missing - short, short }
 }
 
 /// Adaptive minimum margin. Two free-running clocks drift; each time the render instant crosses a
@@ -116,9 +140,10 @@ pub struct Cushion {
     rendered: usize,
 }
 
-/// Frames rendered (2 s at 48 kHz) before underruns start to grow the cushion. Counted in audio
-/// rather than callbacks so start-up transients are ignored the same way at any period size.
-pub const CUSHION_WARMUP_FRAMES: usize = 96_000;
+/// Frames rendered (0.2 s at 48 kHz) before underruns start to grow the cushion. Counted in audio
+/// rather than callbacks so start-up transients are ignored the same way at any period size. A longer warm-up
+/// leaves a start that comes together with the capture packets without help: it can gap 35 times in 2 s.
+pub const CUSHION_WARMUP_FRAMES: usize = 9_600;
 
 impl Cushion {
     pub fn new() -> Self {
@@ -178,7 +203,7 @@ mod tests {
     fn steady_state_plays_without_underrun_or_correction() {
         // One packet arrived on top of the pre-fill: margin = target.
         let p = plan(720, 480, bounds(), 0);
-        assert_eq!(p, RenderPlan { discard: 0, slew_drop: 0, take: 480, repeat: 0, silence: 0 });
+        assert_eq!(p, RenderPlan { discard: 0, slew_drop: 0, take: 480, repeat: 0, silence: 0, short: 0 });
         assert!(!p.underrun());
     }
 
@@ -240,6 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn a_late_packet_is_taken_from_the_slack() {
+        // The packet comes just after the callback: the device plays what it holds and gets the rest next time.
+        let b = RingBounds::new(0, 480).with_slack(546);
+        let p = plan(0, 480, b, 0);
+        assert_eq!((p.take, p.short, p.silence, p.underrun()), (0, 480, 0, false));
+        let p = plan(960, 960, b, 0);
+        assert_eq!((p.take, p.short, p.repeat, p.slew_drop), (960, 0, 0, 0));
+        // Two packets late is more than the device holds.
+        let p = plan(0, 960, b, 0);
+        assert_eq!((p.short, p.silence, p.underrun()), (546, 414, true));
+    }
+
+    #[test]
+    fn the_slack_is_filled_again_when_packets_stay_late() {
+        let b = RingBounds::new(0, 480).with_slack(546);
+        let now_and_then = plan_render(480, 960, b, Control { cushion: 0, smoothed_margin: -60.0 });
+        assert_eq!(now_and_then.repeat, 0);
+        let for_good = plan_render(480, 960, b, Control { cushion: 0, smoothed_margin: -480.0 });
+        assert_eq!((for_good.repeat, for_good.take, for_good.short, for_good.silence), (1, 480, 479, 0));
+        // Too small for a packet: only the cushion holds samples.
+        assert_eq!(b.with_slack(479).low(), None);
+    }
+
+    #[test]
     fn small_capture_packets_do_not_trigger_the_slew() {
         // Capture 3 ms (144 frames), render 10 ms: the raw fill at render time is about one render
         // period plus the target plus a packet, which must not count as "too full".
@@ -289,7 +338,7 @@ mod tests {
     #[test]
     fn bounds_scale_with_the_packet() {
         let b = RingBounds::new(160, 160);
-        assert_eq!(b, RingBounds { target: 160, capture: 160, cushion_max: 160 });
+        assert_eq!(b, RingBounds { target: 160, capture: 160, cushion_max: 160, slack: 0 });
         assert_eq!(b.high(0), 240);
         assert_eq!(b.max(0), 800);
         assert!(b.capacity(480) > 2 * (b.max(b.cushion_max) + 480));

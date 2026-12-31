@@ -22,12 +22,17 @@ struct Scenario {
     jitter_ms: f64,
     /// Time from a packet's nominal arrival to the first render callback, in render periods.
     render_phase: f64,
+    /// Frames the device can hold beyond one render period (0 = every callback fills a whole buffer). It asks for
+    /// all of its free space and plays one period between two callbacks, as a shared WASAPI stream does.
+    extra_buffer: usize,
     seconds: f64,
 }
 
 #[derive(Debug, Default)]
 struct Outcome {
     underruns_after_warmup: u64,
+    /// Gaps in the sound at any time: silence from the ring, or a device that had nothing left to play.
+    gaps: u64,
     discards: u64,
     max_fill: usize,
     max_latency_ms: f64,
@@ -52,7 +57,7 @@ fn uniform(seed: &mut u64) -> f64 {
 
 fn run(s: &Scenario) -> Outcome {
     let rings = make_rings(RATE, s.capture_ms, s.render_ms, s.prefill_periods);
-    let bounds = rings.bounds;
+    let bounds = rings.bounds.with_slack(s.extra_buffer);
     let mut producer = rings.main_producer;
     let shared = Arc::new(Shared::new(false));
     let mut renderer = RingRenderer::new(rings.main_consumer, shared.clone(), true, false, bounds);
@@ -71,6 +76,8 @@ fn run(s: &Scenario) -> Outcome {
     let warmup = 2.0;
     let mut underruns_at_warmup = None;
     let mut slews_at_settle = None;
+    let mut device = render_frames + s.extra_buffer;
+    let mut starved = 0;
 
     while next_capture.min(next_render) < s.seconds {
         if next_capture <= next_render {
@@ -95,16 +102,21 @@ fn run(s: &Scenario) -> Outcome {
             out.max_fill = out.max_fill.max(fill);
             out.max_latency_ms = out.max_latency_ms.max(fill as f64 * 1000.0 / RATE as f64);
             let before = shared.counts.underruns.load(Relaxed);
-            let written = renderer.render(render_frames, |_, samples| assert!(samples.iter().all(|&v| v == 0.25 || v == 0.0)));
+            starved += u64::from(device < render_frames);
+            device = device.saturating_sub(render_frames);
+            let wanted = render_frames + s.extra_buffer - device;
+            let rendered = renderer.render(wanted, |_, samples| assert!(samples.iter().all(|&v| v == 0.25 || v == 0.0)));
+            device += rendered.frames;
             if shared.counts.underruns.load(Relaxed) != before {
                 out.last_underrun_s = next_render;
             }
             out.requested += render_frames as u64;
-            out.delivered += written as u64;
+            out.delivered += rendered.audio as u64;
             next_render += render_period;
         }
     }
     out.underruns_after_warmup = shared.counts.underruns.load(Relaxed) - underruns_at_warmup.unwrap_or(0);
+    out.gaps = shared.counts.underruns.load(Relaxed) + starved;
     out.discards = shared.counts.render_discards.load(Relaxed);
     if let Some((drops, repeats)) = slews_at_settle {
         let (all_drops, all_repeats) = slews(&shared);
@@ -139,7 +151,7 @@ fn report(s: &Scenario, o: &Outcome) {
 }
 
 fn base(name: &'static str) -> Scenario {
-    Scenario { name, capture_ms: 10.0, render_ms: 10.0, prefill_periods: 0.5, render_speed: 1.0, burst: 1, jitter_ms: 0.0, render_phase: 0.5, seconds: 600.0 }
+    Scenario { name, capture_ms: 10.0, render_ms: 10.0, prefill_periods: 0.5, render_speed: 1.0, burst: 1, jitter_ms: 0.0, render_phase: 0.5, extra_buffer: 0, seconds: 600.0 }
 }
 
 #[test]
@@ -231,6 +243,63 @@ fn jitter_does_not_make_the_drop_and_the_hold_fight() {
             );
             assert_eq!(o.discards, 0, "{name}: {o:?}");
             assert!(o.last_underrun_s < SETTLE_S, "{name}: still glitching at {:.0} s", o.last_underrun_s);
+        }
+    }
+}
+
+/// Gaps over evenly spread start phases, as the total and in the worst start, and the longest queue in ms.
+fn over_all_phases(s: impl Fn(f64) -> Scenario) -> (u64, u64, f64) {
+    (0..10).map(|p| run(&s(f64::from(p) / 10.0))).fold((0, 0, 0.0), |(sum, worst, queue), o| {
+        (sum + o.gaps, worst.max(o.gaps), o.max_latency_ms.max(queue))
+    })
+}
+
+#[test]
+fn a_device_with_slack_never_gaps() {
+    // A shared WASAPI stream: 10 ms periods and a 22 ms buffer. The worst start is one whose callbacks come
+    // together with the capture packets, so that jitter puts a packet now before and now after its callback.
+    for speed in [1.0, 1.0001, 1.0003, 0.9997] {
+        for jitter_ms in [0.5, 3.0, 6.0] {
+            let (gaps, _, queue) = over_all_phases(|render_phase| Scenario {
+                prefill_periods: 0.0,
+                extra_buffer: 576,
+                render_speed: speed,
+                jitter_ms,
+                render_phase,
+                seconds: 240.0,
+                ..base("slack")
+            });
+            assert_eq!(gaps, 0, "speed {speed}, jitter {jitter_ms} ms");
+            assert!(queue < 26.0, "speed {speed}, jitter {jitter_ms} ms: queue grew to {queue:.1} ms");
+        }
+    }
+    for (capture_ms, render_ms, extra_buffer) in [(10.0, 3.0, 576), (3.0, 10.0, 576), (3.0, 3.0, 288)] {
+        let (gaps, _, _) = over_all_phases(|render_phase| Scenario {
+            capture_ms,
+            render_ms,
+            prefill_periods: 0.0,
+            extra_buffer,
+            jitter_ms: 0.3 * f64::from(capture_ms),
+            render_phase,
+            seconds: 60.0,
+            ..base("slack")
+        });
+        assert_eq!(gaps, 0, "{capture_ms} ms in, {render_ms} ms out");
+    }
+}
+
+#[test]
+fn an_unlucky_start_without_slack_recovers_at_once() {
+    for prefill_periods in [0.0, 0.5] {
+        for jitter_ms in [0.5, 3.0, 6.0] {
+            let (_, worst, _) = over_all_phases(|render_phase| Scenario {
+                prefill_periods,
+                jitter_ms,
+                render_phase,
+                seconds: 60.0,
+                ..base("no slack")
+            });
+            assert!(worst <= 5, "prefill {prefill_periods}, jitter {jitter_ms} ms: {worst} gaps in one start");
         }
     }
 }

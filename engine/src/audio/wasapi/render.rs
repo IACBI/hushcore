@@ -14,7 +14,7 @@ use super::com::{buffer_slice, is_alive, ComInit, EventStall, MmcssGuard, MtaPay
 use super::format::{write_mono, StreamFormat};
 use super::clients::SILENT_FLAG;
 use crate::audio::core::ring::RingBounds;
-use crate::audio::core::{spawn_with, RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
+use crate::audio::core::{ms_to_frames, spawn_with, RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
 
 pub struct RenderJob {
     pub opened: Opened,
@@ -54,6 +54,7 @@ fn run(job: RenderJob) -> Consumer<f32> {
         }
     };
 
+    let bounds = bounds.with_slack(slack(&opened));
     let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds);
     if !is_main {
         // Audio queued before the monitor was enabled is stale; drop it before playing anything.
@@ -121,6 +122,17 @@ fn run(job: RenderJob) -> Consumer<f32> {
     renderer.into_consumer()
 }
 
+/// A shared stream plays one period between two events, and its buffer is longer than that. The rest is slack,
+/// less a small reserve in case a rate conversion takes a few frames more. An exclusive stream is handed over whole
+/// buffers.
+fn slack(opened: &Opened) -> usize {
+    if opened.init == InitKind::Exclusive {
+        return 0;
+    }
+    let period = ms_to_frames(opened.period_ms, opened.format.sample_rate);
+    (opened.buffer_frames as usize).saturating_sub(period + period / 16)
+}
+
 struct Renderer {
     client: IAudioClient,
     service: IAudioRenderClient,
@@ -149,7 +161,8 @@ impl Renderer {
         unsafe { self.service.ReleaseBuffer(frames, SILENT_FLAG) }.map_err(|e| e.to_string())
     }
 
-    /// One event callback: fill the free part of the device buffer and release it. `Err` means the device is gone.
+    /// One event callback: fill the free part of the device buffer, or as much of it as there is audio while the
+    /// slack lasts. `Err` means the device is gone.
     fn tick(&mut self) -> std::result::Result<(), ()> {
         // Exclusive streams are event-driven on whole buffers: each event frees one full period, and
         // GetCurrentPadding reports the occupied buffer, not free space, so it is only used in shared mode.
@@ -169,13 +182,13 @@ impl Renderer {
         // SAFETY: the padding query says `wanted` frames are free; the slice ends at ReleaseBuffer below.
         let ptr = unsafe { self.service.GetBuffer(wanted as u32) }.map_err(|_| ())?;
         let dst = unsafe { buffer_slice(ptr, wanted * frame_bytes) }.ok_or(())?;
-        let written = self.ring.render(wanted, |offset, samples| {
+        let rendered = self.ring.render(wanted, |offset, samples| {
             write_mono(&mut dst[offset * frame_bytes..(offset + samples.len()) * frame_bytes], samples, &format);
         });
-        dst[written * frame_bytes..].fill(0);
+        dst[rendered.audio * frame_bytes..rendered.frames * frame_bytes].fill(0);
 
-        let flags = if written == 0 { SILENT_FLAG } else { 0 };
-        // SAFETY: releases exactly the frames obtained from GetBuffer above.
-        unsafe { self.service.ReleaseBuffer(wanted as u32, flags) }.map_err(|_| ())
+        let flags = if rendered.audio == 0 { SILENT_FLAG } else { 0 };
+        // SAFETY: releases no more than the frames obtained from GetBuffer above; all of the released ones are set.
+        unsafe { self.service.ReleaseBuffer(rendered.frames as u32, flags) }.map_err(|_| ())
     }
 }
