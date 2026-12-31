@@ -84,6 +84,10 @@ build_dashboard() {
     cd ..
 }
 
+ai_supports_python() {
+    "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)"
+}
+
 install_ai_components() {
     echo "Installing PyTorch..."
     if [ "$(uname -s)" = "Linux" ]; then
@@ -165,7 +169,13 @@ echo
 echo "HQ AI components (optional)"
 if [ "$FLAG_NOAI" = 0 ]; then
     install_ai=0
-    if [ "$FLAG_AI" = 1 ]; then
+    if "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1 && [ "$FLAG_AI" = 0 ]; then
+        :
+    elif ! ai_supports_python; then
+        echo "HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions."
+        echo "Eco DSP noise suppression works with this Python. To use HQ AI, install Python 3.11, delete the"
+        echo "venv folder and start HushCore with Python 3.11 as python3."
+    elif [ "$FLAG_AI" = 1 ]; then
         install_ai=1
     elif ! "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1; then
         echo "PyTorch and DeepFilterNet are not installed. Eco DSP noise suppression works without them."

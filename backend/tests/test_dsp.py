@@ -267,34 +267,74 @@ class _FakeTorch:
         return contextlib.nullcontext()
 
 
-def test_deep_filter_blend_strength_and_length_guard(processor):
-    short_by = 5
+class _FakeDeepFilter:
+    """Three frames late, like the real one, and silent at full strength."""
+    latency_frames, latency_samples = 3, 1440
 
-    def fake_enhance(model, state, audio):
-        n = audio.arr.shape[-1] - short_by
-        return _FakeTensor(np.zeros((1, n), dtype=np.float32))
+    def __init__(self):
+        self.resets = 0
 
-    processor.df_available = True
-    processor.torch_module = _FakeTorch
-    processor.df_enhance_fn = fake_enhance
-    processor.update_settings(dict(
-        DEFAULT_SETTINGS, ns_mode="high", gate_enabled=False, eq_enabled=False,
-        compressor_enabled=False, ns_high_strength=0.0,
-    ))
-    rng = np.random.default_rng(4)
-    x = rng.uniform(-0.3, 0.3, processor.block_size).astype(np.float32)
+    def reset(self):
+        self.resets += 1
+        self.queue = [np.zeros(480, dtype=np.float32)] * 3
 
-    dry = processor._process_frame(x)
-    assert np.allclose(dry, x, atol=1e-6)
+    def process(self, frame, strength):
+        self.queue.append(frame)
+        return self.queue.pop(0) * (1.0 - strength)
 
-    processor.update_settings(dict(
-        DEFAULT_SETTINGS, ns_mode="high", gate_enabled=False, eq_enabled=False,
-        compressor_enabled=False, ns_high_strength=1.0,
-    ))
-    wet = processor._process_frame(x)
-    assert len(wet) == processor.block_size
-    assert np.allclose(wet[:-short_by], 0.0, atol=1e-6)
-    assert np.allclose(wet[-short_by:], x[-short_by:], atol=1e-6)
+
+def test_hq_ai_strength_and_reset(processor):
+    fake = processor.deep_filter = _FakeDeepFilter()
+    frame = np.full(480, 0.5, dtype=np.float32)
+    hq = {**DEFAULT_SETTINGS, "ns_mode": "high", "ns_high_strength": 0.25}
+    for _ in range(4):
+        y = processor._run_noise_suppression(frame, hq)
+    np.testing.assert_allclose(y, 0.375)
+    processor._run_noise_suppression(frame, {**hq, "ns_mode": "off"})
+    processor._run_noise_suppression(frame, hq)
+    assert fake.resets == 2, "the model must forget the audio from before it was switched off"
+
+
+def test_changing_the_noise_suppression_does_not_click(processor):
+    processor.deep_filter = _FakeDeepFilter()
+    tone = 0.3 * np.sin(2 * np.pi * 230 * np.arange(480 * 60) / 48000).astype(np.float32)
+    modes = ["off"] * 10 + ["high"] * 10 + ["eco"] * 10 + ["high"] * 10 + ["off"] * 10 + ["eco"] * 10
+    out = [processor._run_noise_suppression(tone[i * 480:(i + 1) * 480], {
+        **DEFAULT_SETTINGS, "ns_mode": mode, "ns_high_strength": 0.0, "ns_eco_strength": 0.0,
+    }) for i, mode in enumerate(modes)]
+    # The tone itself moves by 0.009 per sample.
+    assert _largest_step(np.concatenate(out)) < 0.012
+
+
+def test_latency_is_steady_while_hq_ai_works_on_a_frame(processor):
+    fake = processor.deep_filter = _FakeDeepFilter()
+    seen, process = [], fake.process
+    fake.process = lambda *a: (seen.append(processor._latency_ms()), process(*a))[1]
+    for _ in range(3):
+        processor._process_frame(np.zeros(480, dtype=np.float32), {**DEFAULT_SETTINGS, "ns_mode": "high"})
+    assert len(set(seen)) == 1
+
+
+def test_gate_and_latency_account_for_the_delay_of_hq_ai(processor):
+    processor.deep_filter = _FakeDeepFilter()
+    cfg = {**DEFAULT_SETTINGS, "ns_mode": "high", "ns_high_strength": 0.0, "gate_release_ms": 10.0,
+           "eq_enabled": False, "compressor_enabled": False}
+    word = np.full(480, 0.5, dtype=np.float32)
+    silence = np.zeros(480, dtype=np.float32)
+    before = processor._latency_ms()
+    out = [processor._process_frame(f, cfg) for f in [silence] * 10 + [word] * 10 + [silence] * 20]
+    assert processor._latency_ms() == pytest.approx(before + 30.0)
+    np.testing.assert_allclose(np.concatenate(out[13:23]), 0.5, atol=0.01)
+    assert not np.any(out[-1])
+
+
+def test_hq_ai_failure_falls_back_to_eco(processor, caplog):
+    processor.deep_filter = _FakeDeepFilter()
+    processor.deep_filter.process = lambda *a: 1 / 0
+    y = processor._run_noise_suppression(np.full(480, 0.5, dtype=np.float32), {**DEFAULT_SETTINGS, "ns_mode": "high"})
+    assert y.shape == (480,)
+    assert "using Eco DSP" in caplog.text
+    assert processor.get_status()["df_available"] is False
 
 
 def test_get_status_schema_types_and_json(processor):
@@ -452,6 +492,9 @@ def vst_loads(monkeypatch):
         def __init__(self, path):
             loads.append(path)
 
+        def reset(self):
+            pass
+
     monkeypatch.setattr(ap, "VST3Plugin", FakePlugin)
     return loads
 
@@ -460,10 +503,125 @@ def _vst_settings(path):
     return {**DEFAULT_SETTINGS, "vst_enabled": True, "vst_path": path}
 
 
+class _DelayPlugin:
+    """Stereo only, 480 samples late and, like pedalboard, short until its buffer is full."""
+    reported_latency_samples = 480
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.held = None
+
+    def process(self, audio, sample_rate, reset=True):
+        if audio.shape[0] != 2:
+            raise ValueError("does not support 1-channel output")
+        if reset:
+            self.reset()
+        held, self.held = self.held, audio
+        return audio[:, :0] if held is None else held
+
+
+def test_vst_plugin_keeps_its_state_and_may_be_stereo_only(processor):
+    processor._vst = ap._VstSlot(_DelayPlugin())
+    cfg = {**DEFAULT_SETTINGS, "vst_enabled": True}
+    before = processor._latency_ms() - 10.0
+    frames = [np.full(480, v, dtype=np.float32) for v in (0.1, 0.2, 0.3)]
+    out = [processor._run_vst(f, cfg) for f in frames]
+    assert processor.vst_failed is False
+    np.testing.assert_allclose(np.concatenate(out), np.repeat([0.0, 0.1, 0.2], 480).astype(np.float32))
+    processor._configure(48000)
+    assert not np.any(processor._run_vst(frames[0], cfg)), "a new session must not start with old audio"
+    processor._vst = ap._VstSlot()
+    assert processor._latency_ms() == pytest.approx(before)
+
+
+def test_vst_plugin_that_fails_is_bypassed(processor):
+    class Instrument:
+        def process(self, audio, sample_rate, reset=True):
+            raise ValueError("does not accept audio input")
+
+    processor._vst = ap._VstSlot(Instrument())
+    x = np.full(480, 0.1, dtype=np.float32)
+    assert processor._run_vst(x, {**DEFAULT_SETTINGS, "vst_enabled": True}) is x
+    assert processor.vst_failed is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a Windows scheduler class")
+def test_processing_thread_gets_the_audio_priority():
+    seen = []
+    thread = threading.Thread(target=lambda: seen.append(ap._enter_pro_audio()))
+    thread.start()
+    thread.join()
+    assert seen == [True]
+
+
+def test_vst_plugin_that_returns_nan_is_bypassed(processor):
+    class Broken:
+        def process(self, audio, sample_rate, reset=True):
+            return np.full_like(audio, np.nan)
+
+    processor._vst = ap._VstSlot(Broken())
+    out = processor._process_frame(np.full(480, 0.1, dtype=np.float32), {**DEFAULT_SETTINGS, "vst_enabled": True})
+    assert np.isfinite(out).all()
+    assert processor.vst_failed is True
+
+
+def test_nan_from_the_microphone_does_not_silence_what_follows(processor):
+    tone = sine(300.0, 0.3, 48000, 480)
+    broken = tone.copy()
+    broken[7], broken[8] = np.nan, np.inf
+    for frame in [tone, broken] + [tone] * 20:
+        out = processor._process_frame(frame)
+        assert np.isfinite(out).all()
+    assert np.max(np.abs(out)) > 0.01
+
+
+def test_plugin_calls_share_one_thread_and_a_failed_reset_does_not_fail_the_start(processor, vst_dir, monkeypatch):
+    threads = []
+
+    class Picky:
+        name = "picky"
+
+        def __init__(self, path):
+            threads.append(threading.current_thread())
+
+        def reset(self):
+            threads.append(threading.current_thread())
+            raise RuntimeError("must be reloaded on the main thread")
+
+        def show_editor(self, close):
+            threads.append(threading.current_thread())
+            opened.set()
+            assert close.wait(5)
+
+    opened = threading.Event()
+    monkeypatch.setattr(ap, "VST3Plugin", Picky)
+    path = os.path.join(vst_dir, "picky.vst3")
+    open(path, "wb").close()
+
+    def on_new_thread(function, *args):
+        thread = threading.Thread(target=function, args=args)
+        thread.start()
+        return thread
+
+    on_new_thread(processor.update_settings, _vst_settings(path)).join(5)
+    on_new_thread(processor._configure, 48000).join(5)
+    editor = on_new_thread(processor.show_vst_editor)
+    assert opened.wait(5)
+    processor._configure(48000)  # START leaves the editor open
+    assert editor.is_alive()
+    processor.reload_vst()  # loading needs the thread, so it closes the editor
+    editor.join(5)
+    assert not editor.is_alive()
+    assert len(threads) == 4 and len(set(threads)) == 1
+    assert processor.vst_plugin is not None and processor.vst_failed is False
+
+
 @pytest.mark.parametrize("kind", [
     "relative", "wrong_suffix", "missing",
     pytest.param("directory", marks=pytest.mark.skipif(
-        sys.platform == "darwin", reason="VST3 bundles are directories on macOS")),
+        sys.platform != "win32", reason="pedalboard opens the bundle directory itself")),
 ])
 def test_vst_path_that_is_not_a_plugin_file_is_rejected(processor, vst_loads, vst_dir, kind):
     if kind == "relative":
@@ -483,17 +641,22 @@ def test_vst_path_that_is_not_a_plugin_file_is_rejected(processor, vst_loads, vs
     assert vst_loads == []
 
 
-def test_vst_bundle_directory_is_rejected_outside_macos(processor, vst_loads, vst_dir, monkeypatch):
+@pytest.mark.parametrize("folder, loads", [("x86_64-win", True), ("arm64-win", False)])
+def test_vst_bundle_on_windows_loads_the_binary_for_this_machine(processor, vst_loads, vst_dir, monkeypatch, folder, loads):
     monkeypatch.setattr(sys, "platform", "win32")
-    path = os.path.join(vst_dir, "bundle.vst3")
-    os.mkdir(path)
-    processor.update_settings(_vst_settings(path))
-    assert processor.vst_failed is True
-    assert vst_loads == []
+    monkeypatch.setattr("sysconfig.get_platform", lambda: "win-amd64")
+    bundle = os.path.join(vst_dir, "bundle.vst3")
+    binary = os.path.join(bundle, "Contents", folder, "bundle.vst3")
+    os.makedirs(os.path.dirname(binary))
+    open(binary, "wb").close()
+    processor.update_settings(_vst_settings(bundle))
+    assert processor.vst_failed is not loads
+    assert vst_loads == ([os.path.realpath(binary)] if loads else [])
 
 
-def test_vst_bundle_directory_is_accepted_on_macos(processor, vst_loads, vst_dir, monkeypatch):
-    monkeypatch.setattr(sys, "platform", "darwin")
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_vst_bundle_directory_is_accepted_elsewhere(processor, vst_loads, vst_dir, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
     path = os.path.join(vst_dir, "bundle.vst3")
     os.mkdir(path)
     processor.update_settings(_vst_settings(path))
@@ -627,3 +790,52 @@ def test_meters_fall_silent_on_stop(processor):
     assert status["input_rms"] == status["output_rms"] == -120.0
     assert status["clipping"] is False
     assert not any(status["fft_data"])
+
+
+def _largest_step(x):
+    return float(np.max(np.abs(np.diff(x))))
+
+
+def test_gains_move_smoothly_across_frame_edges():
+    # A constant signal shows the gain itself: a gain that jumps at a frame edge is a step in the output.
+    ones = np.ones(480, dtype=np.float32)
+    gate = ap.NoiseGate()
+    gated = []
+    for i in range(60):
+        gate.update(ones * (0.5 if i < 10 else 0.0), -45.0, 10.0)
+        gated.append(gate.apply(ones))
+    assert gated[9][-1] == pytest.approx(1.0, abs=1e-3)
+    assert gated[-1][-1] == 0.0
+    assert _largest_step(np.concatenate(gated)) < 0.003
+
+    comp = ap.DynamicsCompressor()
+    comp.threshold_db, comp.ratio, comp.attack_ms = -40.0, 20.0, 1.0
+    squeezed = np.concatenate([comp.process(ones * 0.5) for _ in range(20)])
+    assert squeezed[-1] < 0.05
+    assert _largest_step(squeezed) < 0.002
+
+    limiter = ap.Limiter()
+    limiter.process(ones * 4.0, 0.9)
+    assert _largest_step(np.concatenate([limiter.process(ones * 0.5, 0.9) for _ in range(20)])) < 0.001
+
+
+def test_limiter_never_passes_its_ceiling():
+    rng = np.random.default_rng(21)
+    loudness = np.array([0.1, 3.0, 0.5, 8.0])[np.arange(48000) // 336 % 4]
+    x = (rng.standard_normal(48000) * loudness).astype(np.float32)
+    limiter = ap.Limiter()
+    y = np.concatenate([limiter.process(x[i:i + 480], 0.891) for i in range(0, 48000, 480)])
+    assert np.max(np.abs(y)) <= 0.891 + 1e-6
+
+
+def test_moving_a_gain_or_switching_a_stage_does_not_click(processor):
+    cfg = {**DEFAULT_SETTINGS, "gate_enabled": False, "ns_mode": "off", "eq_enabled": False,
+           "compressor_threshold_db": -40.0}
+    changes = {100: ("output_gain", 0.2), 130: ("input_gain", 0.5), 160: ("compressor_enabled", False)}
+    frame = np.full(480, 0.3, dtype=np.float32)
+    out = []
+    for i in range(200):
+        if i in changes:
+            cfg[changes[i][0]] = changes[i][1]
+        out.append(processor._process_frame(frame, cfg))
+    assert _largest_step(np.concatenate(out[50:])) < 0.002

@@ -103,6 +103,7 @@ echo HQ AI components (optional)
 if defined FLAG_NOAI goto ai_done
 if defined FLAG_AI goto ai_install
 "%VENV_PY%" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >nul 2>nul && goto ai_done
+"%VENV_PY%" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)" >nul 2>nul || goto ai_wrong_python
 echo PyTorch and DeepFilterNet are not installed. Eco DSP noise suppression works without them.
 echo The download is large. Pass --ai to install without this question, or --no-ai to skip it.
 set "ANSWER="
@@ -110,10 +111,17 @@ set /p "ANSWER=Install the HQ AI components now? (y/N): "
 if /i not "%ANSWER%"=="y" goto ai_done
 
 :ai_install
+"%VENV_PY%" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)" >nul 2>nul || goto ai_wrong_python
 echo Installing PyTorch (CPU build)...
 "%VENV_PY%" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu || goto ai_failed
 echo Installing DeepFilterNet...
 "%VENV_PY%" -m pip install -r "backend\requirements-ai.txt" || goto ai_failed
+goto ai_done
+
+:ai_wrong_python
+echo HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions.
+echo Eco DSP noise suppression works with this Python. To use HQ AI, install Python 3.11, delete the
+echo venv folder and start HushCore with Python 3.11 first on PATH.
 goto ai_done
 
 :ai_failed

@@ -1,10 +1,14 @@
+import collections
 import ctypes
 import logging
 import math
 import os
+import queue
 import sys
+import sysconfig
 import threading
 import time
+from concurrent.futures import Future
 
 import numpy as np
 import scipy.ndimage as ndi
@@ -46,17 +50,26 @@ def _rms_db(x):
     return float(20.0 * np.log10(np.sqrt(np.mean(x * x) + _EPS)))
 
 
-def _fit_length(y, reference):
-    # Used when an external model returns a different length; the missing tail falls back
-    # to the reference so a wet/dry blend still passes audio through there.
-    n = reference.shape[0]
-    if y.shape[0] >= n:
-        return y[:n]
-    return np.concatenate((y, reference[y.shape[0]:]))
+def _ramp(data, start, end, length=None):
+    """Multiply by a gain that moves linearly from `start` to `end` over `length` samples, then stays.
+
+    A gain that jumped at every frame edge would be heard as clicks and roughness.
+    """
+    if start == end:
+        return (data * end).astype(np.float32)
+    n = data.shape[0]
+    length = n if length is None else min(max(length, 1), n)
+    gain = np.full(n, end, dtype=np.float64)
+    gain[:length - 1] = start + (end - start) / length * np.arange(1, length)
+    return (data * gain).astype(np.float32)
 
 
 def _resolve_vst_path(path):
-    """Resolved path of a VST3 plugin, or ValueError. Loading a plugin runs native code, so only real .vst3 files are accepted (and .vst3 bundles on macOS)."""
+    """Resolved path of a VST3 plugin, or ValueError.
+
+    Loading a plugin runs native code, so only existing .vst3 files and bundles are accepted. A bundle
+    is a folder with one binary per platform; on Windows pedalboard opens only the binary itself.
+    """
     if not path or not os.path.isabs(path):
         raise ValueError("the path must be absolute")
     resolved = os.path.realpath(path)
@@ -64,9 +77,99 @@ def _resolve_vst_path(path):
         raise ValueError("the file must have a .vst3 extension")
     if os.path.isfile(resolved):
         return resolved
-    if sys.platform == "darwin" and os.path.isdir(resolved):
-        return resolved
+    if os.path.isdir(resolved):
+        if sys.platform != "win32":
+            return resolved
+        folder = "arm64-win" if sysconfig.get_platform() == "win-arm64" else "x86_64-win"
+        binary = os.path.join(resolved, "Contents", folder, os.path.basename(resolved))
+        if os.path.isfile(binary):
+            return binary
+        raise ValueError("the bundle has no plugin for " + folder)
     raise ValueError("no such .vst3 file (resolved to " + resolved + ")")
+
+
+def _enter_pro_audio():
+    """Give the calling thread the Windows scheduler class for audio until it ends, as the native engine does.
+
+    Without it other programs push HQ AI past its 10 ms per frame. Returns whether it worked.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        avrt = ctypes.WinDLL("avrt")
+        avrt.AvSetMmThreadCharacteristicsW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+        avrt.AvSetMmThreadCharacteristicsW.restype = ctypes.c_void_p
+        avrt.AvSetMmThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        handle = avrt.AvSetMmThreadCharacteristicsW("Pro Audio", ctypes.byref(ctypes.c_ulong(0)))
+        critical = 2
+        return bool(handle and avrt.AvSetMmThreadPriority(handle, critical))
+    except (OSError, AttributeError):
+        return False
+
+
+class _PluginThread:
+    """Loads and resets plugins and shows their editors, all on one thread that never ends.
+
+    The plugin framework (JUCE) lets only the first thread that used it do these things. On the web
+    server's threads, which come and go, that worked until the first one had ended.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._calls = queue.SimpleQueue()
+        self._thread = None
+        self._close_editor = None
+
+    def run(self, function, *args):
+        """Return function(*args). Closes an open editor, which would keep the thread busy."""
+        return self._submit(None, function, *args)
+
+    def show_editor(self, plugin):
+        """Return when the user closes the window or another call needs the thread."""
+        close = threading.Event()
+        try:
+            self._submit(close, plugin.show_editor, close)
+        finally:
+            with self._lock:
+                if self._close_editor is close:
+                    self._close_editor = None
+
+    @property
+    def editor_open(self):
+        return self._close_editor is not None
+
+    def _submit(self, close, function, *args):
+        done = Future()
+        with self._lock:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._work, name="vst3-plugins", daemon=True)
+                self._thread.start()
+            if self._close_editor is not None:
+                self._close_editor.set()
+            self._close_editor = close
+            self._calls.put((done, function, args))
+        return done.result()
+
+    def _work(self):
+        while True:
+            done, function, args = self._calls.get()
+            try:
+                done.set_result(function(*args))
+            except BaseException as e:
+                done.set_exception(e)
+            del done, function, args  # would keep an unloaded plugin alive until the next call
+
+
+_plugin_thread = _PluginThread()
+
+
+class _VstSlot:
+    """A plugin and what the audio thread learned about it, so that both are replaced at once."""
+
+    def __init__(self, plugin=None, failed=False):
+        self.plugin = plugin
+        self.failed = failed
+        self.channels = 1
 
 
 def _usable_default_idx(devices, is_input):
@@ -392,6 +495,14 @@ class DynamicsCompressor:
         self.attack_ms = 10.0
         self.release_ms = 100.0
         self.env_db = -60.0
+        self.gain = 1.0
+
+    def bypass(self, data):
+        """Let audio pass, after one frame that moves the gain back to 1."""
+        if self.gain == 1.0:
+            return data
+        start, self.gain = self.gain, 1.0
+        return _ramp(data, start, 1.0)
 
     def process(self, data):
         rms_db = _rms_db(data)
@@ -407,7 +518,8 @@ class DynamicsCompressor:
             excess_db = self.env_db - self.threshold_db
             gain_db = excess_db * (1.0 / max(self.ratio, 1.0) - 1.0)
 
-        return (data * (10.0 ** (gain_db / 20.0))).astype(np.float32)
+        start, self.gain = self.gain, 10.0 ** (gain_db / 20.0)
+        return _ramp(data, start, self.gain)
 
 
 class NoiseGate:
@@ -418,8 +530,14 @@ class NoiseGate:
     def __init__(self, sr=48000, block_size=480):
         self._frame_ms = 1000.0 * block_size / sr
         self._attack_alpha = math.exp(-self._frame_ms / self.ATTACK_MS)
+        self._attack_samples = int(self.ATTACK_MS * sr / 1000.0)
         self._hold_frames = max(1, int(round(self.HOLD_MS / self._frame_ms)))
         self.gain = 0.0
+        self._applied = None  # gain at the end of the last frame that apply() changed
+        # How many frames apply()'s audio is behind update()'s. The gate then opens early instead of
+        # clipping a word and closes only after the word has come through.
+        self.lead_frames = 0
+        self._recent = collections.deque(maxlen=8)
         self.is_open = False
         self._hold_left = 0
 
@@ -427,6 +545,7 @@ class NoiseGate:
         self.gain = 1.0
         self.is_open = True
         self._hold_left = 0
+        self._recent.append(self.gain)
 
     def update(self, data, threshold_db, release_ms):
         """Advance the gate by one frame of `data` and return its gain."""
@@ -447,14 +566,30 @@ class NoiseGate:
         self.gain = alpha * self.gain + (1.0 - alpha) * target
         if target == 0.0 and self.gain < self.CLOSED_GAIN:
             self.gain = 0.0
+        self._recent.append(self.gain)
         return self.gain
 
+    def apply(self, data):
+        """Move to the gain the last update() or bypass() decided.
+
+        Closing takes the whole frame; opening takes at most the attack time, so the start of a word
+        is not faded.
+        """
+        end = max(list(self._recent)[-1 - self.lead_frames:], default=self.gain)
+        start = end if self._applied is None else self._applied
+        self._applied = end
+        return _ramp(data, start, end, self._attack_samples if end > start else None)
+
     def process(self, data, threshold_db, release_ms):
-        return (data * self.update(data, threshold_db, release_ms)).astype(np.float32)
+        self.update(data, threshold_db, release_ms)
+        return self.apply(data)
 
 
 class Limiter:
-    """Per-frame peak limiter: gain drops immediately to keep the frame under threshold, then recovers exponentially."""
+    """Peak limiter without look-ahead delay.
+
+    The gain is down by the first sample that would pass the threshold and recovers exponentially.
+    """
 
     def __init__(self, sr=48000, block_size=480, release_ms=100.0):
         self._frame_ms = 1000.0 * block_size / sr
@@ -465,12 +600,16 @@ class Limiter:
         peak = float(np.max(np.abs(data))) if data.size else 0.0
         target = 1.0 if peak <= threshold_lin else threshold_lin / peak
 
+        start, length = self.gain, None
         if target < self.gain:
             self.gain = target
+            # Up to the first sample that is too loud the old gain was fine, so there is room to move.
+            too_loud = np.abs(data).astype(np.float64) * start > threshold_lin
+            length = int(np.argmax(too_loud)) + 1 if too_loud.any() else None
         else:
             alpha = math.exp(-self._frame_ms / self.release_ms)
             self.gain = alpha * self.gain + (1.0 - alpha) * target
-        return (data * self.gain).astype(np.float32)
+        return _ramp(data, start, self.gain, length)
 
 
 class VocalExciter:
@@ -564,6 +703,7 @@ class AudioProcessor:
     FFT_BINS = 64
     CLIP_LEVEL = 0.99
     CLIP_HOLD_S = 1.0
+    INPUT_LIMIT = 64.0
     LIMITER_RELEASE_MS = 100.0
     CPU_SMOOTHING = 0.1
 
@@ -581,20 +721,14 @@ class AudioProcessor:
         self._out_scratch = np.zeros(1, dtype=np.float32)
         self._mon_scratch = np.zeros(1, dtype=np.float32)
 
-        self.vst_plugin = None
-        self.vst_failed = False
+        self._vst = _VstSlot()
         self._loaded_vst_path = ""
 
-        self.df_available = False
-        self.df_model = None
-        self.df_state = None
-        self.df_enhance_fn = None
-        self.torch_module = None
+        self.deep_filter = None
         self._init_deep_filter()
 
         self._reset_meters()
         self._dsp_error_logged = False
-        self._df_error_logged = False
 
         self._configure(48000)
 
@@ -617,6 +751,13 @@ class AudioProcessor:
         self.exciter = VocalExciter(sr=self.sr)
         self.limiter = Limiter(sr=self.sr, block_size=self.block_size, release_ms=self.LIMITER_RELEASE_MS)
 
+        self._ns_path = None  # "off", "eco" or "high", as used for the last frame
+        self._ns_next = None  # what it is changing to
+        self._ns_wait = 0
+        self._forget_vst_audio()
+
+        self._user_gains = {}  # as applied to the last frame; a new session starts at the set gain
+
         self._fft_window = np.hanning(self.block_size).astype(np.float32)
         self._fft_scale = 2.0 / float(np.sum(self._fft_window))
         self._clip_hold_frames = max(1, int(round(self.CLIP_HOLD_S * 1000.0 / frame_ms)))
@@ -636,20 +777,28 @@ class AudioProcessor:
 
     def _init_deep_filter(self):
         try:
-            from df.enhance import init_df, enhance
-            import torch
-            self.df_model, self.df_state, _ = init_df()
-            self.df_enhance_fn = enhance
-            self.torch_module = torch
-            self.df_available = True
+            from deepfilter import DeepFilterStream
+            self.deep_filter = DeepFilterStream()
             logger.info("DeepFilterNet loaded.")
-        except Exception as e:
-            self.df_model = None
-            self.df_state = None
-            self.df_enhance_fn = None
-            self.torch_module = None
-            self.df_available = False
-            logger.info("DeepFilterNet not available (using Eco Mode fallback): %s", e)
+        except ImportError as e:
+            if e.name in ("libdf", "torch", "df"):
+                logger.info("HQ AI is not installed; Eco DSP is used instead.")
+            else:
+                logger.exception("HQ AI is installed but does not load; Eco DSP is used instead.")
+        except Exception:
+            logger.exception("HQ AI is installed but does not load; Eco DSP is used instead.")
+
+    @property
+    def vst_plugin(self):
+        return self._vst.plugin
+
+    @property
+    def vst_failed(self):
+        return self._vst.failed
+
+    @property
+    def df_available(self):
+        return self.deep_filter is not None
 
     def _snapshot(self):
         # Copy once per frame so a concurrent settings change cannot land mid-frame.
@@ -677,9 +826,8 @@ class AudioProcessor:
         if not vst_enabled or not vst_path:
             if self.vst_plugin is not None:
                 logger.info("Unloading VST3 plugin.")
-            self.vst_plugin = None
+            self._vst = _VstSlot()
             self._loaded_vst_path = ""
-            self.vst_failed = False
             return
 
         # Loaded or failed, a path is tried once: settings change many times a second while a slider
@@ -688,25 +836,32 @@ class AudioProcessor:
             return
 
         self._loaded_vst_path = vst_path
-        self.vst_plugin = None
-        self.vst_failed = False
+        self._vst = _VstSlot()
         try:
             resolved = _resolve_vst_path(vst_path)
         except ValueError as e:
             logger.error("Rejected VST3 path %r: %s", vst_path, e)
-            self.vst_failed = True
+            self._vst = _VstSlot(failed=True)
             return
 
         logger.info("Loading VST3 plugin: %s", resolved)
         try:
             if VST3Plugin is None:
                 raise ImportError("pedalboard is not installed or VST3Plugin could not be imported.")
-            self.vst_plugin = VST3Plugin(resolved)
+            self._vst = _VstSlot(_plugin_thread.run(VST3Plugin, resolved))
             logger.info("Loaded VST3 plugin: %s", self.vst_plugin.name)
         except Exception as e:
             logger.error("Error loading VST3 plugin %s: %s", vst_path, e)
-            self.vst_plugin = None
-            self.vst_failed = True
+            self._vst = _VstSlot(failed=True)
+
+    def _forget_vst_audio(self):
+        """Clear the echo of the last session. Not worth closing the editor or failing the start for."""
+        if self.vst_plugin is None or _plugin_thread.editor_open:
+            return
+        try:
+            _plugin_thread.run(self.vst_plugin.reset)
+        except Exception as e:
+            logger.warning("Could not reset the VST3 plugin: %s", e)
 
     def reload_vst(self):
         """Try the configured plugin again, even if it failed before."""
@@ -718,7 +873,7 @@ class AudioProcessor:
         plugin = self.vst_plugin
         if plugin is None:
             raise RuntimeError("No VST3 plugin loaded")
-        plugin.show_editor()
+        _plugin_thread.show_editor(plugin)
 
     def get_devices(self):
         devices = sd.query_devices()
@@ -812,7 +967,6 @@ class AudioProcessor:
         self._configure(sr)
         self._sync_vst(cfg)
         self._dsp_error_logged = False
-        self._df_error_logged = False
 
         self._frame_ready.clear()
         self._session = object()
@@ -1004,6 +1158,8 @@ class AudioProcessor:
         return 48000
 
     def _processing_loop(self, session):
+        if sys.platform == "win32" and not _enter_pro_audio():
+            logger.warning("Windows refused the audio thread its priority; busy programs may cause dropouts.")
         logger.info("Audio processing thread started.")
         block = self.block_size
         in_ring = self._input_ring
@@ -1035,6 +1191,12 @@ class AudioProcessor:
 
         logger.info("Audio processing thread finished.")
 
+    def _user_gain(self, x, key, cfg):
+        gain = float(cfg[key])
+        start = self._user_gains.get(key, gain)
+        self._user_gains[key] = gain
+        return _ramp(x, start, gain)
+
     @staticmethod
     def _gain_only(frame, cfg):
         # A gain of zero is how a user mutes, so it must hold even when the DSP chain fails.
@@ -1049,21 +1211,22 @@ class AudioProcessor:
         if cfg is None:
             cfg = self._snapshot()
         self._apply_dsp_params(cfg)
+        # One NaN would stay in the memory of every later stage. The native engine does the same.
+        frame = np.where(np.isfinite(frame), np.clip(frame, -self.INPUT_LIMIT, self.INPUT_LIMIT), 0.0).astype(np.float32)
         self.input_rms = _rms_db(frame)
 
-        x = frame * float(cfg["input_gain"])
+        x = self._user_gain(frame, "input_gain", cfg)
         # The gate measures the level before noise suppression but acts after it. Gated silence would
         # reset the suppressor's noise estimate, leaving it without effect for 1.5 s of every phrase.
         if cfg["gate_enabled"]:
-            gate_gain = self.gate.update(x, float(cfg["gate_threshold_db"]), float(cfg["gate_release_ms"]))
+            self.gate.update(x, float(cfg["gate_threshold_db"]), float(cfg["gate_release_ms"]))
         else:
             self.gate.bypass()
-            gate_gain = 1.0
         self.gate_state = self.gate.is_open
 
         x = self._run_noise_suppression(x, cfg)
-        if gate_gain != 1.0:
-            x = (x * gate_gain).astype(np.float32)
+        self.gate.lead_frames = self.deep_filter.latency_frames if self._ns_path == "high" else 0
+        x = self.gate.apply(x)
 
         # De-esser runs early so sibilance is softened before EQ and compression see it
         if cfg["deesser_enabled"]:
@@ -1072,6 +1235,8 @@ class AudioProcessor:
             x = self.eq.process(x)
         if cfg["compressor_enabled"]:
             x = self.compressor.process(x)
+        else:
+            x = self.compressor.bypass(x)
         # Exciter runs late so its harmonics are not reshaped by the compressor
         if cfg["exciter_enabled"]:
             x = self.exciter.process(x)
@@ -1079,7 +1244,7 @@ class AudioProcessor:
 
         lim_threshold = 10.0 ** (float(cfg["limiter_threshold_db"]) / 20.0)
         x = self.limiter.process(x, lim_threshold)
-        x = x * float(cfg["output_gain"])
+        x = self._user_gain(x, "output_gain", cfg)
 
         self._update_clip_hold(x)
         x = np.clip(x, -1.0, 1.0).astype(np.float32, copy=False)
@@ -1088,31 +1253,48 @@ class AudioProcessor:
         return x
 
     def _run_noise_suppression(self, x, cfg):
-        mode = cfg["ns_mode"]
-        if mode not in ("high", "eco"):
-            return x
-
         # DeepFilterNet is only valid at 48 kHz; other rates use the eco DSP.
-        if mode == "high" and self.df_available and self.sr == 48000:
-            try:
-                strength = min(max(float(cfg["ns_high_strength"]), 0.0), 1.0)
-                return self._run_deep_filter(x, strength)
-            except Exception:
-                if not self._df_error_logged:
-                    logger.exception("DeepFilterNet frame failed; falling back to Eco DSP.")
-                    self._df_error_logged = True
+        path = cfg["ns_mode"] if cfg["ns_mode"] in ("high", "eco") else "off"
+        if path == "high" and not (self.df_available and self.sr == 48000):
+            path = "eco"
+        if self._ns_path is None:
+            self._ns_path = path
+            if path == "high":
+                self.deep_filter.reset()
+        elif path == self._ns_path:
+            self._ns_next = None
+        elif path != self._ns_next:
+            # The new path runs unheard until its first audio comes out, then both are cross-faded.
+            self._ns_next = path
+            self._ns_wait = {"off": 0, "eco": 1}.get(path)
+            if path == "high":
+                self.deep_filter.reset()
+                self._ns_wait = self.deep_filter.latency_frames
 
-        return self._eco_suppress(x, float(cfg["ns_eco_strength"]))
+        try:
+            y = self._suppress(self._ns_path, x, cfg)
+            if self._ns_next is None:
+                return y
+            new = self._suppress(self._ns_next, x, cfg)
+        except Exception:
+            # Only HQ AI raises. Dropping it also tells the dashboard that Eco DSP is running.
+            logger.exception("DeepFilterNet failed; using Eco DSP until HushCore is restarted.")
+            self.deep_filter = None
+            self._ns_path, self._ns_next = "eco", None
+            return self._suppress("eco", x, cfg)
+        if self._ns_wait > 0:
+            self._ns_wait -= 1
+            return y
+        self._ns_path, self._ns_next = self._ns_next, None
+        fade = np.arange(1, x.size + 1, dtype=np.float32) / x.size
+        return y + fade * (new - y)
 
-    def _run_deep_filter(self, x, strength):
-        torch = self.torch_module
-        audio = torch.from_numpy(np.ascontiguousarray(x)).float().unsqueeze(0)
-        with torch.no_grad():
-            enhanced = self.df_enhance_fn(self.df_model, self.df_state, audio)
-        if hasattr(enhanced, "detach"):
-            enhanced = enhanced.detach().cpu().numpy()
-        wet = _fit_length(np.asarray(enhanced, dtype=np.float32).reshape(-1), x)
-        return (x + strength * (wet - x)).astype(np.float32)
+    def _suppress(self, path, x, cfg):
+        if path == "off":
+            return x
+        if path == "eco":
+            return self._eco_suppress(x, float(cfg["ns_eco_strength"]))
+        return self.deep_filter.process(x, min(max(float(cfg["ns_high_strength"]), 0.0), 1.0))
 
     def _eco_suppress(self, x, strength):
         hop = self.eco_ns.hop_size
@@ -1126,19 +1308,32 @@ class AudioProcessor:
         return ready[:n]
 
     def _run_vst(self, x, cfg):
-        plugin = self.vst_plugin
-        if not cfg["vst_enabled"] or plugin is None or self.vst_failed:
+        vst = self._vst
+        if not cfg["vst_enabled"] or vst.plugin is None or vst.failed:
             return x
         try:
-            y = np.asarray(plugin(x.reshape(1, -1), self.sr), dtype=np.float32)
-            if y.ndim == 2:
-                y = np.mean(y, axis=0)
-            return _fit_length(y.reshape(-1), x)
+            try:
+                y = self._call_vst(vst, x)
+            except ValueError:
+                if vst.channels == 2:
+                    raise
+                vst.channels = 2  # many plugins do not take mono
+                y = self._call_vst(vst, x)
+            if not np.isfinite(y).all():
+                raise ArithmeticError("the plugin returned values that are not numbers")
+            # A plugin with latency returns less until it has filled its own buffer.
+            return np.concatenate((np.zeros(x.size - y.size, dtype=np.float32), y))
         except Exception:
             # Bypass until the settings change; the audio loop must not die on a plugin fault.
-            self.vst_failed = True
+            vst.failed = True
             logger.exception("VST3 plugin failed; bypassing it until settings change.")
             return x
+
+    def _call_vst(self, vst, x):
+        # reset=False: by default pedalboard clears the plugin before every call, which cuts off
+        # echoes and makes compressors start over each frame.
+        y = vst.plugin.process(np.tile(x, (vst.channels, 1)), self.sr, reset=False)
+        return np.mean(y, axis=0, dtype=np.float32)
 
     def _update_clip_hold(self, x):
         peak = float(np.max(np.abs(x))) if x.size else 0.0
@@ -1166,7 +1361,12 @@ class AudioProcessor:
                 stream_s += sum(float(v) for v in lat)
             else:
                 stream_s += float(lat)
-        return frame_ms + 1000.0 * stream_s
+        deep_filter = self.deep_filter if self._ns_path == "high" else None
+        model_s = 0.0 if deep_filter is None else deep_filter.latency_samples / self.sr
+        vst = self._vst
+        plugin = None if vst.failed else vst.plugin
+        plugin_s = getattr(plugin, "reported_latency_samples", 0) / self.sr
+        return frame_ms + 1000.0 * (stream_s + model_s + plugin_s)
 
     def get_status(self):
         return {
