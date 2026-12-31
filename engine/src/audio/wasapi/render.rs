@@ -54,8 +54,10 @@ fn run(job: RenderJob) -> Consumer<f32> {
         }
     };
 
-    let bounds = bounds.with_slack(slack(&opened));
-    let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds);
+    let exclusive = opened.init == InitKind::Exclusive;
+    let period = ms_to_frames(opened.period_ms, opened.format.sample_rate);
+    let slack = if exclusive { 0 } else { slack(opened.buffer_frames as usize, period) };
+    let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds.with_slack(slack));
     if !is_main {
         // Audio queued before the monitor was enabled is stale; drop it before playing anything.
         ring.drop_stale();
@@ -67,7 +69,8 @@ fn run(job: RenderJob) -> Consumer<f32> {
         ring,
         format: opened.format,
         buffer_frames: opened.buffer_frames,
-        exclusive: opened.init == InitKind::Exclusive,
+        exclusive,
+        has_slack: slack > 0,
     };
 
     // Event-driven render streams must hold data before Start; one full buffer of silence does that.
@@ -123,14 +126,9 @@ fn run(job: RenderJob) -> Consumer<f32> {
 }
 
 /// A shared stream plays one period between two events, and its buffer is longer than that. The rest is slack,
-/// less a small reserve in case a rate conversion takes a few frames more. An exclusive stream is handed over whole
-/// buffers.
-fn slack(opened: &Opened) -> usize {
-    if opened.init == InitKind::Exclusive {
-        return 0;
-    }
-    let period = ms_to_frames(opened.period_ms, opened.format.sample_rate);
-    (opened.buffer_frames as usize).saturating_sub(period + period / 16)
+/// less a small reserve for a rate conversion that takes a few frames more and for a thread that wakes up late.
+fn slack(buffer_frames: usize, period: usize) -> usize {
+    buffer_frames.saturating_sub(period + period / 16)
 }
 
 struct Renderer {
@@ -140,6 +138,8 @@ struct Renderer {
     format: StreamFormat,
     buffer_frames: u32,
     exclusive: bool,
+    /// On time, a stream with slack always has something left to play.
+    has_slack: bool,
 }
 
 impl Renderer {
@@ -177,18 +177,36 @@ impl Renderer {
             return Ok(());
         }
 
+        let planned = self.ring.plan(wanted, self.has_slack && padding == 0);
+        let frames = planned.frames();
+        if frames == 0 {
+            self.ring.play(planned, |_, _| {});
+            return Ok(());
+        }
         let format = self.format;
         let frame_bytes = format.frame_bytes();
-        // SAFETY: the padding query says `wanted` frames are free; the slice ends at ReleaseBuffer below.
-        let ptr = unsafe { self.service.GetBuffer(wanted as u32) }.map_err(|_| ())?;
-        let dst = unsafe { buffer_slice(ptr, wanted * frame_bytes) }.ok_or(())?;
-        let rendered = self.ring.render(wanted, |offset, samples| {
+        // SAFETY: the padding query says `wanted` frames are free, and a plan never has more than that; the slice
+        // ends at ReleaseBuffer below.
+        let ptr = unsafe { self.service.GetBuffer(frames as u32) }.map_err(|_| ())?;
+        let dst = unsafe { buffer_slice(ptr, frames * frame_bytes) }.ok_or(())?;
+        let written = self.ring.play(planned, |offset, samples| {
             write_mono(&mut dst[offset * frame_bytes..(offset + samples.len()) * frame_bytes], samples, &format);
         });
-        dst[rendered.audio * frame_bytes..rendered.frames * frame_bytes].fill(0);
+        dst[written * frame_bytes..].fill(0);
 
-        let flags = if rendered.audio == 0 { SILENT_FLAG } else { 0 };
-        // SAFETY: releases no more than the frames obtained from GetBuffer above; all of the released ones are set.
-        unsafe { self.service.ReleaseBuffer(rendered.frames as u32, flags) }.map_err(|_| ())
+        let flags = if written == 0 { SILENT_FLAG } else { 0 };
+        // SAFETY: releases exactly the frames obtained from GetBuffer above.
+        unsafe { self.service.ReleaseBuffer(frames as u32, flags) }.map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slack_leaves_a_period_and_a_reserve_in_the_buffer() {
+        assert_eq!(slack(1056, 480), 546);
+        assert_eq!(slack(480, 480), 0);
     }
 }

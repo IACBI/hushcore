@@ -340,11 +340,11 @@ fn wait_for_capture(shared: &Shared, render_frames: u32) {
 /// supply are silenced.
 fn render_into(ring: &mut RingRenderer, data: &mut [f32], channels: usize) {
     let frames = data.len() / channels;
-    let rendered = ring.render(frames, |offset, samples| {
+    let written = ring.render(frames, |offset, samples| {
         let start = offset * channels;
         format::upmix(samples, channels, &mut data[start..start + samples.len() * channels]);
     });
-    data[rendered.audio * channels..].fill(0.0);
+    data[written * channels..].fill(0.0);
 }
 
 /// What a cpal error callback does. It runs on Core Audio's threads, so it only sets flags and counters; the

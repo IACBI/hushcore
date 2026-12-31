@@ -127,21 +127,27 @@ are bounded (`RingBounds`), sized from the device periods at start.
 Every decision uses the **margin**: frames queued beyond what the render callback wants now.
 
 - **Late packet:** margin < 0, but the device still holds audio beyond its next period (its *slack*, 11 ms of the
-  22 ms buffer of a usual shared WASAPI stream) → hand over what is there and catch up at the next callback. This
-  makes an unlucky start, whose callbacks come together with the capture packets, inaudible. When packets stay late
-  because the clocks drift, one sample is held per callback until the slack can take the next one.
-- **Underrun:** margin < 0 and no slack left → play what is there, hold the last sample one frame, pad silence.
+  22 ms buffer of a usual shared WASAPI stream) → hand over what is there and catch up at the next callback. When
+  packets stay late because the clocks drift, one sample is held per callback until the slack can take the next one.
+  Until the device's buffer is full again, the render thread may answer only about 2 ms late instead of 12 ms.
+- **Start:** the slack is not used in the first 0.2 seconds. A stream whose callbacks come together with the capture
+  packets gets the margin it needs from one gap at the very start; winning it back from the slack would take seconds
+  of held samples.
+- **Underrun:** margin < 0 and no slack left → play what is there, hold the last sample one frame, pad silence. A
+  shared device whose buffer is empty at the callback counts as an underrun too.
 - **Slow capture clock:** margin below the adaptive cushion → hold one sample (stretch by one frame).
 - **Fast capture clock / unlucky start phase:** *smoothed* margin above `cushion + target + capture/2`
   → skip one sample. With a cushion the bound is `cushion + target + capture`, or the hold and the skip
-  would undo each other under jitter. Smoothing hides the sawtooth that unequal capture/render periods put on the
+  would undo each other under jitter; the slack takes its part of that, and with slack for a whole packet the same
+  holds without a cushion. Smoothing hides the sawtooth that unequal capture/render periods put on the
   instantaneous margin, so mismatched periods do not trigger corrections.
 - **Overflow (stall, burst):** margin above `cushion + target + 4 × capture` → drop the oldest
   frames down to `target`.
 - **Adaptive cushion:** two free-running clocks make the render instant cross capture packets; each
   crossing costs one packet of margin. The cushion starts at 0 and grows by half a capture packet
-  per underrun after the first 0.2 seconds, capped at one packet: a few glitches at most per
-  session on drifting hardware without slack, none with it, and no added latency on same-clock hardware.
+  per underrun after a 2-second warm-up, capped at one packet: at most two glitches per
+  session on drifting hardware without slack, and no added latency on same-clock hardware that does not stall. During the
+  warm-up it grows from the second gap on: one is a stall, more come from an unlucky start.
 
 One-sample slew corrects up to 0.2 % of drift. `engine/tests/stress_core.rs` holds the policy to
 this over ten simulated minutes (see [BENCHMARKS.md](BENCHMARKS.md)).

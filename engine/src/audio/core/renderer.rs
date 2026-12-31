@@ -6,17 +6,22 @@ use std::sync::Arc;
 
 use rtrb::Consumer;
 
-use super::ring::{plan_render, smooth, Control, Cushion, RingBounds};
+use super::ring::{plan_render, smooth, Control, Cushion, RenderPlan, RingBounds};
 use super::state::Shared;
 
-/// What `RingRenderer::render` did with the device's buffer.
+/// What `RingRenderer::play` is going to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rendered {
-    /// Frames of audio written, from offset 0.
-    pub audio: usize,
-    /// Frames to hand to the device; the caller fills `audio..frames` with silence. Without slack this is all
-    /// that the device wanted.
-    pub frames: usize,
+pub struct Planned {
+    plan: RenderPlan,
+    queued: usize,
+    underrun: bool,
+}
+
+impl Planned {
+    /// Frames to hand to the device. Without slack this is all that the device wanted.
+    pub fn frames(&self) -> usize {
+        self.plan.frames()
+    }
 }
 
 pub struct RingRenderer {
@@ -50,12 +55,20 @@ impl RingRenderer {
         self.consumer
     }
 
-    /// Produces up to `wanted` frames. Audio goes out through `write(offset, samples)` in order, starting at
-    /// offset 0.
-    pub fn render(&mut self, wanted: usize, mut write: impl FnMut(usize, &[f32])) -> Rendered {
+    /// Produces `wanted` frames for a device without slack. Audio goes out through `write(offset, samples)` in
+    /// order, starting at offset 0; the return value is how many frames were written. The caller fills the rest of
+    /// the device buffer (frames `written..wanted`) with silence.
+    pub fn render(&mut self, wanted: usize, write: impl FnMut(usize, &[f32])) -> usize {
         if wanted == 0 {
-            return Rendered { audio: 0, frames: 0 };
+            return 0;
         }
+        let planned = self.plan(wanted, false);
+        self.play(planned, write)
+    }
+
+    /// Decides what to do in a callback with room for `wanted` frames. `ran_dry` says that the device had nothing
+    /// left to play. Every plan must be passed on to `play`.
+    pub fn plan(&mut self, wanted: usize, ran_dry: bool) -> Planned {
         let queued = self.consumer.slots();
         let margin = queued as f32 - wanted as f32;
         let smoothed = match self.smoothed_margin {
@@ -64,8 +77,18 @@ impl RingRenderer {
         };
         self.smoothed_margin = Some(smoothed);
         let control = Control { cushion: self.cushion.frames, smoothed_margin: smoothed };
-        let plan = plan_render(queued, wanted, self.bounds, control);
-        self.cushion.observe(&plan, self.bounds);
+        // A stream that starts together with the capture packets gets its margin from one gap at the very start.
+        // Taking it from the slack would mean to win it back with held samples for seconds.
+        let bounds = if self.cushion.starting() { self.bounds.with_slack(0) } else { self.bounds };
+        let plan = plan_render(queued, wanted, bounds, control);
+        let underrun = plan.underrun() || ran_dry;
+        self.cushion.observe(&plan, underrun, self.bounds);
+        Planned { plan, queued, underrun }
+    }
+
+    /// Carries out a plan: like `render`, but the caller fills only up to `Planned::frames`.
+    pub fn play(&mut self, planned: Planned, mut write: impl FnMut(usize, &[f32])) -> usize {
+        let Planned { plan, queued, underrun } = planned;
         let counts = &self.shared.counts;
         if self.is_main {
             counts.render_callbacks.fetch_add(1, Relaxed);
@@ -89,7 +112,7 @@ impl RingRenderer {
             if plan.repeat > 0 {
                 counts.slew_repeats.fetch_add(1, Relaxed);
             }
-            if plan.underrun() {
+            if underrun {
                 counts.underruns.fetch_add(1, Relaxed);
             }
             counts.rendered_frames.fetch_add(plan.take as u64, Relaxed);
@@ -126,7 +149,7 @@ impl RingRenderer {
             self.fill_frames = smooth(self.fill_frames, fill);
             self.shared.render_fill_bits.store(self.fill_frames.to_bits(), Relaxed);
         }
-        Rendered { audio: written, frames: wanted - plan.short }
+        written
     }
 }
 
@@ -148,7 +171,7 @@ mod tests {
     fn collect(r: &mut RingRenderer, wanted: usize) -> (Vec<f32>, usize) {
         let mut out = vec![f32::NAN; wanted];
         let written = r.render(wanted, |offset, samples| out[offset..offset + samples.len()].copy_from_slice(samples));
-        (out, written.audio)
+        (out, written)
     }
 
     #[test]
@@ -181,17 +204,57 @@ mod tests {
         assert_eq!(shared.counts.slew_repeats.load(Relaxed), 1);
     }
 
-    #[test]
-    fn a_device_with_slack_gets_less_instead_of_silence() {
+    /// A renderer with slack after its first second, and the producer of its empty ring.
+    fn running_with_slack() -> (rtrb::Producer<f32>, RingRenderer, Arc<Shared>) {
         let (mut p, c) = RingBuffer::new(8192);
         let shared = Arc::new(Shared::new(false));
         let mut r = RingRenderer::new(c, shared.clone(), true, false, RingBounds::new(0, 480).with_slack(546));
-        assert_eq!(r.render(480, |_, _| panic!("nothing is queued")), Rendered { audio: 0, frames: 0 });
-        for _ in 0..960 {
+        for _ in 0..100 {
+            push(&mut p, 480);
+            assert_eq!(r.render(480, |_, _| {}), 480);
+        }
+        (p, r, shared)
+    }
+
+    fn push(p: &mut rtrb::Producer<f32>, frames: usize) {
+        for _ in 0..frames {
             p.push(0.5).unwrap();
         }
-        assert_eq!(r.render(960, |_, _| {}), Rendered { audio: 960, frames: 960 });
+    }
+
+    #[test]
+    fn a_device_with_slack_gets_less_instead_of_silence() {
+        let (mut p, mut r, shared) = running_with_slack();
+        let late = r.plan(480, false);
+        assert_eq!(late.frames(), 0);
+        assert_eq!(r.play(late, |_, _| panic!("nothing is queued")), 0);
+        push(&mut p, 960);
+        let next = r.plan(960, false);
+        assert_eq!(next.frames(), 960);
+        assert_eq!(r.play(next, |_, _| {}), 960);
         assert_eq!(shared.counts.underruns.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_device_that_ran_dry_is_an_underrun() {
+        let (mut p, mut r, shared) = running_with_slack();
+        push(&mut p, 480);
+        let planned = r.plan(480, true);
+        assert_eq!(planned.frames(), 480);
+        r.play(planned, |_, _| {});
+        assert_eq!(shared.counts.underruns.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn the_slack_is_left_alone_at_the_start() {
+        let (mut p, c) = RingBuffer::new(8192);
+        let shared = Arc::new(Shared::new(false));
+        let mut r = RingRenderer::new(c, shared.clone(), true, false, RingBounds::new(0, 480).with_slack(546));
+        push(&mut p, 1);
+        let first = r.plan(480, false);
+        assert_eq!(first.frames(), 480);
+        r.play(first, |_, _| {});
+        assert_eq!(shared.counts.underruns.load(Relaxed), 1);
     }
 
     #[test]
@@ -210,6 +273,6 @@ mod tests {
         drop(p);
         let shared = Arc::new(Shared::new(true));
         let mut r = RingRenderer::new(c, shared, true, true, RingBounds::new(1, 160));
-        assert_eq!(r.render(160, |_, _| panic!("muted output must not write")), Rendered { audio: 0, frames: 160 });
+        assert_eq!(r.render(160, |_, _| panic!("muted output must not write")), 0);
     }
 }

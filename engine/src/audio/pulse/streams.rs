@@ -151,7 +151,7 @@ fn render_loop(job: RenderJob) -> Consumer<f32> {
     let mut bytes = vec![0u8; frames * std::mem::size_of::<f32>()];
     let mut announced = false;
     while !stop.load(Relaxed) {
-        let written = ring.render(frames, |offset, samples| encode(&mut bytes, offset, samples)).audio;
+        let written = ring.render(frames, |offset, samples| encode(&mut bytes, offset, samples));
         bytes[written * 4..].fill(0);
         if let Err(e) = simple.write(&bytes) {
             if !announced {

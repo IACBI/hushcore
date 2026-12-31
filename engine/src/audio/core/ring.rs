@@ -39,9 +39,11 @@ impl RingBounds {
     /// callbacks, and `plan_render` holds a sample whenever the low end of that range dips below the cushion,
     /// so a tighter bound would skip samples at one end while the hold adds them back at the other.
     ///
-    /// The slack holds the cushion first, and only the rest of the cushion lengthens the queue.
+    /// The slack holds the cushion first, and only the rest of the cushion lengthens the queue. Slack for a whole
+    /// packet comes with a lower bound (see `low`), so it needs a packet between the two like a cushion does.
     pub fn high(&self, cushion: usize) -> usize {
         let half = self.capture / 2;
+        let cushion = if self.slack >= self.capture { cushion.max(self.capture) } else { cushion };
         let range = if cushion > 0 { (cushion + self.capture).saturating_sub(self.slack).max(half) } else { half };
         self.target + range
     }
@@ -82,6 +84,11 @@ pub struct RenderPlan {
 }
 
 impl RenderPlan {
+    /// Frames for the device, silence included.
+    pub fn frames(&self) -> usize {
+        self.take + self.repeat + self.silence
+    }
+
     pub fn underrun(&self) -> bool {
         self.silence > 0
     }
@@ -138,24 +145,43 @@ pub fn plan_render(available: usize, wanted: usize, bounds: RingBounds, control:
 pub struct Cushion {
     pub frames: usize,
     rendered: usize,
+    /// Gaps between the start and the end of the warm-up, and whether the last callback was part of one.
+    early_gaps: usize,
+    in_gap: bool,
 }
 
-/// Frames rendered (0.2 s at 48 kHz) before underruns start to grow the cushion. Counted in audio
-/// rather than callbacks so start-up transients are ignored the same way at any period size. A longer warm-up
-/// leaves a start that comes together with the capture packets without help: it can gap 35 times in 2 s.
-pub const CUSHION_WARMUP_FRAMES: usize = 9_600;
+/// Frames rendered (0.2 s at 48 kHz) that belong to the start of a stream. A gap there goes unnoticed and is not
+/// counted against the clocks. Counted in audio rather than callbacks, so it is the same at any period size.
+pub const START_FRAMES: usize = 9_600;
+
+/// Frames rendered (2 s at 48 kHz) before every underrun grows the cushion. Until then a single gap, however
+/// long, is a stall that adds no latency. More of them come from a start whose callbacks meet the capture packets.
+pub const CUSHION_WARMUP_FRAMES: usize = 96_000;
 
 impl Cushion {
     pub fn new() -> Self {
-        Self { frames: 0, rendered: 0 }
+        Self { frames: 0, rendered: 0, early_gaps: 0, in_gap: false }
     }
 
-    pub fn observe(&mut self, plan: &RenderPlan, bounds: RingBounds) {
+    pub fn starting(&self) -> bool {
+        self.rendered < START_FRAMES
+    }
+
+    pub fn observe(&mut self, plan: &RenderPlan, underrun: bool, bounds: RingBounds) {
+        let starting = self.starting();
+        let begins = underrun && !self.in_gap;
+        self.in_gap = underrun;
         if self.rendered < CUSHION_WARMUP_FRAMES {
-            self.rendered += plan.take + plan.repeat + plan.silence;
-            return;
+            self.rendered += plan.frames();
+            if starting || !begins {
+                return;
+            }
+            self.early_gaps += 1;
+            if self.early_gaps < 2 {
+                return;
+            }
         }
-        if plan.underrun() {
+        if underrun {
             let step = (bounds.capture / 2).max(1);
             self.frames = (self.frames + step).min(bounds.cushion_max);
         }
@@ -284,8 +310,11 @@ mod tests {
         assert_eq!(now_and_then.repeat, 0);
         let for_good = plan_render(480, 960, b, Control { cushion: 0, smoothed_margin: -480.0 });
         assert_eq!((for_good.repeat, for_good.take, for_good.short, for_good.silence), (1, 480, 479, 0));
+        // Jitter moves the margin by one packet, so the bound for skipping samples lies a packet above.
+        assert_eq!(b.high(0) as f32 - b.low().unwrap(), 481.0);
         // Too small for a packet: only the cushion holds samples.
         assert_eq!(b.with_slack(479).low(), None);
+        assert_eq!(b.with_slack(479).high(0), 241);
     }
 
     #[test]
@@ -321,18 +350,38 @@ mod tests {
         let underrun = plan(0, 480, b, 0);
         let mut c = Cushion::new();
         for _ in 0..CUSHION_WARMUP_FRAMES / 480 {
-            c.observe(&underrun, b);
+            c.observe(&underrun, true, b);
         }
         assert_eq!(c.frames, 0);
-        c.observe(&underrun, b);
+        c.observe(&underrun, true, b);
         assert_eq!(c.frames, 240);
         for _ in 0..10 {
-            c.observe(&underrun, b);
+            c.observe(&underrun, true, b);
         }
         assert_eq!(c.frames, b.cushion_max);
         let clean = plan(720, 480, b, c.frames);
-        c.observe(&clean, b);
+        c.observe(&clean, false, b);
         assert_eq!(c.frames, b.cushion_max);
+    }
+
+    #[test]
+    fn one_early_stall_adds_no_latency_but_repeated_gaps_do() {
+        let b = bounds();
+        let (clean, underrun) = (plan(720, 480, b, 0), plan(0, 480, b, 0));
+        let mut c = Cushion::new();
+        // Gaps in the first 0.2 s belong to the start.
+        for i in 0..START_FRAMES / 480 {
+            c.observe(if i % 2 == 0 { &underrun } else { &clean }, i % 2 == 0, b);
+        }
+        c.observe(&clean, false, b);
+        // One stall of four callbacks, then the audio comes back.
+        for _ in 0..4 {
+            c.observe(&underrun, true, b);
+        }
+        c.observe(&clean, false, b);
+        assert_eq!(c.frames, 0);
+        c.observe(&underrun, true, b);
+        assert_eq!(c.frames, 240);
     }
 
     #[test]
