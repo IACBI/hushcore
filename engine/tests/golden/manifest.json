@@ -31,7 +31,7 @@
       "input": "compressor.input.f32",
       "expected": "compressor.expected.f32",
       "max_abs_tolerance": 0.0001,
-      "peak_expected": 0.5744684934616089,
+      "peak_expected": 0.6289233565330505,
       "peak_input": 0.6631653904914856
     },
     {
@@ -39,13 +39,13 @@
       "module": "gate",
       "params": {
         "threshold_db": -45.0,
-        "release_ms": 150.0
+        "release_ms": 10.0
       },
       "input": "gate.input.f32",
       "expected": "gate.expected.f32",
       "max_abs_tolerance": 0.0001,
-      "peak_expected": 0.30817291140556335,
-      "peak_input": 0.30817291140556335
+      "peak_expected": 0.3068749010562897,
+      "peak_input": 0.3068888485431671
     },
     {
       "name": "deesser",

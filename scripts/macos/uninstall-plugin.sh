@@ -41,7 +41,7 @@ if ! launchctl kickstart -kp system/com.apple.audio.coreaudiod >/dev/null 2>&1; 
 fi
 
 has_device() {
-  system_profiler SPAudioDataType 2>/dev/null | grep -Fq "$1:"
+  grep -Fq "$1:" <<<"$(system_profiler SPAudioDataType 2>/dev/null)"
 }
 
 deadline=$((SECONDS + WAIT_SECONDS))

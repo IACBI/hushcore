@@ -25,10 +25,16 @@ impl Coeffs {
     }
 }
 
+/// Angular frequency of a corner. `f0` is clamped to [10 Hz, 0.45 sr] as in the Python design: at or above
+/// Nyquist the poles would leave the unit circle, and headset microphones run at rates down to 8 kHz.
+fn omega(sr: f64, f0: f64) -> f64 {
+    2.0 * PI * f0.clamp(10.0, 0.45 * sr) / sr
+}
+
 /// Low shelf, `gain_db` at DC.
 pub fn low_shelf(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
     let a = 10f64.powf(gain_db / 40.0);
-    let (sn, cs) = (2.0 * PI * f0 / sr).sin_cos();
+    let (sn, cs) = omega(sr, f0).sin_cos();
     let alpha = sn / 2.0 * ((a + 1.0 / a) * (1.0 / q - 1.0) + 2.0).sqrt();
     let sa = 2.0 * a.sqrt() * alpha;
     Coeffs::normalised(
@@ -48,7 +54,7 @@ pub fn low_shelf(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
 /// High shelf, `gain_db` at Nyquist.
 pub fn high_shelf(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
     let a = 10f64.powf(gain_db / 40.0);
-    let (sn, cs) = (2.0 * PI * f0 / sr).sin_cos();
+    let (sn, cs) = omega(sr, f0).sin_cos();
     let alpha = sn / 2.0 * ((a + 1.0 / a) * (1.0 / q - 1.0) + 2.0).sqrt();
     let sa = 2.0 * a.sqrt() * alpha;
     Coeffs::normalised(
@@ -68,7 +74,7 @@ pub fn high_shelf(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
 /// Peaking EQ bell of `gain_db` centred on `f0`.
 pub fn peaking(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
     let a = 10f64.powf(gain_db / 40.0);
-    let (sn, cs) = (2.0 * PI * f0 / sr).sin_cos();
+    let (sn, cs) = omega(sr, f0).sin_cos();
     let alpha = sn / (2.0 * q);
     Coeffs::normalised(
         [1.0 + alpha * a, -2.0 * cs, 1.0 - alpha * a],
@@ -78,15 +84,14 @@ pub fn peaking(sr: f64, f0: f64, q: f64, gain_db: f64) -> Coeffs {
 
 /// Constant 0 dB peak-gain band-pass.
 pub fn bandpass(sr: f64, f0: f64, q: f64) -> Coeffs {
-    let (sn, cs) = (2.0 * PI * f0 / sr).sin_cos();
+    let (sn, cs) = omega(sr, f0).sin_cos();
     let alpha = sn / (2.0 * q);
     Coeffs::normalised([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * cs, 1.0 - alpha])
 }
 
-/// Second-order high-pass. `f0` is clamped to [10 Hz, 0.45 sr] as in the Python design.
+/// Second-order high-pass.
 pub fn highpass(sr: f64, f0: f64, q: f64) -> Coeffs {
-    let f0 = f0.clamp(10.0, 0.45 * sr);
-    let (sn, cs) = (2.0 * PI * f0 / sr).sin_cos();
+    let (sn, cs) = omega(sr, f0).sin_cos();
     let alpha = sn / (2.0 * q);
     Coeffs::normalised(
         [(1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0],
@@ -111,7 +116,8 @@ impl Biquad {
         Self { c, z1: 0.0, z2: 0.0 }
     }
 
-    /// Swaps coefficients and keeps the state, so a redesign does not click.
+    /// Swaps coefficients and keeps the state, so the output has no gap. A large change can still be heard
+    /// as a small step, because the state belongs to the old design.
     pub fn set_coeffs(&mut self, c: Coeffs) {
         self.c = c;
     }
@@ -140,6 +146,35 @@ impl Biquad {
         }
         if self.z2.abs() < FLUSH {
             self.z2 = 0.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_design_is_stable_when_f0_passes_nyquist() {
+        for sr in [8_000.0, 11_025.0, 12_000.0, 48_000.0] {
+            for f0 in [200.0, 1000.0, 4000.0, 5000.0, 6000.0, 8000.0] {
+                let designs = [
+                    ("low_shelf", low_shelf(sr, f0, 0.707, 12.0)),
+                    ("high_shelf boost", high_shelf(sr, f0, 0.707, 12.0)),
+                    ("high_shelf cut", high_shelf(sr, f0, 0.707, -15.0)),
+                    ("peaking", peaking(sr, f0, 0.707, 12.0)),
+                    ("bandpass", bandpass(sr, f0, 1.0)),
+                    ("highpass", highpass(sr, f0, 0.707)),
+                ];
+                for (name, coeffs) in designs {
+                    let mut filter = Biquad::new(coeffs);
+                    let mut y = filter.tick(1.0);
+                    for _ in 0..sr as usize {
+                        y = filter.tick(0.0);
+                    }
+                    assert!(y.is_finite() && y.abs() < 1e-9, "{name} at {f0} Hz, {sr} Hz rate: {y:e} after 1 s");
+                }
+            }
         }
     }
 }

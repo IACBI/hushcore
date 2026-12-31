@@ -7,31 +7,34 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use libpulse_binding::stream::Direction;
 use rtrb::Consumer;
 
 use super::connection::{Node, Server, ServerInfo};
-use super::devices::{resolve_input, resolve_output};
+use super::devices::{resolve_input, resolve_monitor, resolve_output};
 use super::modules;
 use super::streams::{self, CaptureJob, RenderJob, CAPTURE_PERIOD_MS, RENDER_PERIOD_MS};
-use crate::audio::core::names::is_hushcore_sink;
 use crate::audio::core::ring::RingBounds;
 use crate::audio::core::{
-    make_rings, spawn_status, Controller, Diagnostics, Processor, SessionLinks, Shared, StartRequest, StatusParams,
-    StoppedOnce, FAIL_CAPTURE, FAIL_RENDER,
+    join_within, make_rings, spawn_status, Controller, Diagnostics, Processor, Progress, SessionLinks, Shared,
+    StartRequest, StatusParams, StoppedOnce, FAIL_CAPTURE, FAIL_RENDER,
 };
 use crate::ipc::Event;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Without a captured packet for this long, the input is treated as lost. `pa_simple_read` does not
-/// return when its source is unloaded, so a device loss shows up only as a stall.
+/// Without a captured packet, or a finished write, for this long the device is treated as lost.
+/// `pa_simple_read` does not return when its source is unloaded and `pa_simple_write` does not return when
+/// its sink stops draining, so a device loss shows up only as a stall.
 const STALL_LIMIT: Duration = Duration::from_millis(500);
+/// The write limit during the first seconds. The first writes only fill the server's buffer; a Bluetooth
+/// sink that wakes from suspend may take seconds before it drains any of it.
+const RENDER_START_LIMIT: Duration = Duration::from_secs(5);
 const WATCHDOG_TICK: Duration = Duration::from_millis(50);
 /// How often the watchdog asks the server whether the devices are still listed.
 const PRESENCE_INTERVAL: Duration = Duration::from_millis(250);
-/// How long teardown waits for a capture thread before leaving it behind (blocked in a read).
-const CAPTURE_JOIN_LIMIT: Duration = Duration::from_secs(1);
+/// How long teardown waits for a thread before leaving it behind, blocked in a call to the server.
+const JOIN_LIMIT: Duration = Duration::from_secs(1);
 /// Settle time before the first latency read, so the server has started both streams.
 const LATENCY_SETTLE: Duration = Duration::from_millis(150);
 /// Target fill in render periods. Tuned by the Docker harness; see driver/linux/README.md.
@@ -55,28 +58,32 @@ pub struct Session {
     watchdog_thread: Option<JoinHandle<()>>,
     monitor: Option<MonitorRun>,
     monitor_consumer: Option<Consumer<f32>>,
+    /// A stopped monitor whose thread is still blocked in a write. It holds the ring until it returns.
+    stuck_monitor: Option<JoinHandle<Consumer<f32>>>,
 }
 
-/// Reports a lost device and exits. Two signals: no packet captured for `STALL_LIMIT`, and the
+/// Reports a lost device and exits. Two signals: capture or render stalled for its limit, and the
 /// server no longer listing the input or the output by name. The second matters because the server
 /// moves a stream whose device vanished to the default device, so capture keeps running on silence.
 /// The watchdog has its own server connection, so it never touches the audio streams.
-fn spawn_watchdog(shared: Arc<Shared>, input: String, output: String) -> Option<JoinHandle<()>> {
-    thread::Builder::new()
+fn spawn_watchdog(shared: Arc<Shared>, input: String, output: String) -> Result<JoinHandle<()>> {
+    let thread = thread::Builder::new()
         .name("hushcore-watchdog".into())
         .spawn(move || {
             let mut server: Option<Server> = Server::connect().ok();
-            let mut last = shared.proc_frames.load(Relaxed);
-            let mut since = Instant::now();
-            let mut last_presence = Instant::now();
+            let mut captured = Progress::new(shared.proc_frames.load(Relaxed), Instant::now());
+            let mut rendered = Progress::new(shared.counts.render_callbacks.load(Relaxed), Instant::now());
+            let begun = Instant::now();
+            let mut last_presence = begun;
             while !shared.stop.load(Relaxed) {
                 thread::sleep(WATCHDOG_TICK);
-                let now = shared.proc_frames.load(Relaxed);
-                if now != last {
-                    last = now;
-                    since = Instant::now();
-                } else if since.elapsed() >= STALL_LIMIT {
+                let now = Instant::now();
+                if captured.stalled(shared.proc_frames.load(Relaxed), now, STALL_LIMIT) {
                     shared.fail(FAIL_CAPTURE);
+                    return;
+                }
+                if rendered.stalled(shared.counts.render_callbacks.load(Relaxed), now, render_limit(now - begun)) {
+                    shared.fail(FAIL_RENDER);
                     return;
                 }
                 if last_presence.elapsed() >= PRESENCE_INTERVAL {
@@ -100,7 +107,13 @@ fn spawn_watchdog(shared: Arc<Shared>, input: String, output: String) -> Option<
                 }
             }
         })
-        .ok()
+        .context("cannot start the watchdog thread")?;
+    Ok(thread)
+}
+
+/// How long a write may take, `running` after the watchdog started.
+fn render_limit(running: Duration) -> Duration {
+    if running < RENDER_START_LIMIT { RENDER_START_LIMIT } else { STALL_LIMIT }
 }
 
 /// Whether the input source and the output sink are still listed, as (input, output).
@@ -109,18 +122,6 @@ fn presence(server: &mut Server, input: &str, output: &str) -> Result<(bool, boo
     let has_input = server.sources(&info)?.iter().any(|n| n.pulse_name == input);
     let has_output = server.sinks(&info)?.iter().any(|n| n.pulse_name == output);
     Ok((has_input, has_output))
-}
-
-/// Waits briefly for the capture thread. A thread still blocked in a read is left behind, so a
-/// lost device cannot hang the supervisor's restart.
-fn join_capture(handle: JoinHandle<()>) {
-    let deadline = Instant::now() + CAPTURE_JOIN_LIMIT;
-    while !handle.is_finished() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    if handle.is_finished() {
-        let _ = handle.join();
-    }
 }
 
 /// The server's devices and defaults, read in one pass.
@@ -143,9 +144,8 @@ impl Session {
     pub fn start(req: &StartRequest, controller: &Arc<Controller>, links: &SessionLinks) -> Result<Session> {
         let mut server = Server::connect()?;
         let mut snap = snapshot(&mut server)?;
-        // An empty output with no HushCore Sink: create the pair for this process (see modules.rs).
-        let sink_missing = !snap.sinks.iter().any(|n| is_hushcore_sink(&n.description));
-        if req.output.trim().is_empty() && sink_missing && modules::ensure_pair(&mut server, &snap.info)? {
+        // An empty output means the HushCore pair: create whichever half is missing (see modules.rs).
+        if req.output.trim().is_empty() && modules::ensure_pair(&mut server, &snap.info)? {
             snap = snapshot(&mut server)?;
         }
         let input: Node = resolve_input(&snap.sources, &req.input)?.clone();
@@ -193,7 +193,7 @@ impl Session {
             frames,
             ready: capture_ready,
         })?;
-        let render_thread = streams::spawn_render(RenderJob {
+        let render_thread = match streams::spawn_render(RenderJob {
             simple: playback,
             consumer: rings.main_consumer,
             shared: shared.clone(),
@@ -203,7 +203,15 @@ impl Session {
             bounds,
             frames: render_frames,
             ready: render_ready,
-        })?;
+        }) {
+            Ok(thread) => thread,
+            Err((e, _)) => {
+                // The capture thread already holds the input; release it before failing.
+                shared.stop.store(true, Release);
+                let _ = join_within(capture_thread, JOIN_LIMIT);
+                return Err(e);
+            }
+        };
 
         let mut session = Session {
             shared: shared.clone(),
@@ -218,6 +226,7 @@ impl Session {
             watchdog_thread: None,
             monitor: None,
             monitor_consumer: Some(rings.monitor_consumer),
+            stuck_monitor: None,
         };
 
         let input_us = match await_ready(&capture_rx) {
@@ -236,22 +245,34 @@ impl Session {
         };
         thread::sleep(LATENCY_SETTLE);
 
-        let _ = links.events.send(Event::Started {
-            sample_rate: rate,
+        if let Err(e) = session.supervise(links, &input, &output, input_us + output_us) {
+            session.abort();
+            return Err(e);
+        }
+        Ok(session)
+    }
+
+    /// Starts the threads that notice a lost device, then announces the session.
+    fn supervise(&mut self, links: &SessionLinks, input: &Node, output: &Node, latency_us: u64) -> Result<()> {
+        let shared = &self.shared;
+        self.watchdog_thread =
+            Some(spawn_watchdog(shared.clone(), input.pulse_name.clone(), output.pulse_name.clone())?);
+        let params = StatusParams {
+            shared: shared.clone(),
+            links: links.clone(),
+            rate: self.rate,
+            capture_ms: CAPTURE_PERIOD_MS,
+            render_ms: RENDER_PERIOD_MS,
+        };
+        let started = Event::Started {
+            sample_rate: self.rate,
             mode: "shared",
             input_period_ms: CAPTURE_PERIOD_MS,
             output_period_ms: RENDER_PERIOD_MS,
-            latency_ms: (input_us + output_us) as f32 / 1000.0,
-        });
-        session.watchdog_thread = spawn_watchdog(shared.clone(), input.pulse_name.clone(), output.pulse_name.clone());
-        session.status_thread = spawn_status(StatusParams {
-            shared,
-            links: links.clone(),
-            rate,
-            capture_ms: CAPTURE_PERIOD_MS,
-            render_ms: RENDER_PERIOD_MS,
-        });
-        Ok(session)
+            latency_ms: latency_us as f32 / 1000.0,
+        };
+        self.status_thread = Some(spawn_status(params, started)?);
+        Ok(())
     }
 
     /// Starts or stops the monitor stream. Replaces any monitor that is already running.
@@ -263,7 +284,7 @@ impl Session {
         let mut server = Server::connect()?;
         let snap = snapshot(&mut server)?;
         drop(server);
-        let output = resolve_output(&snap.sinks, device, false)?.clone();
+        let output = resolve_monitor(&snap.sinks, device)?.clone();
         let playback = streams::open(
             Direction::Playback,
             &output.pulse_name,
@@ -271,11 +292,19 @@ impl Session {
             self.rate,
             &streams::playback_attr(self.frames, self.rate),
         )?;
-        let consumer = self.monitor_consumer.take().ok_or_else(|| anyhow!("monitor ring missing"))?;
+        if self.stuck_monitor.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(thread) = self.stuck_monitor.take() {
+                self.reclaim_monitor(thread);
+            }
+        }
+        let consumer = self
+            .monitor_consumer
+            .take()
+            .ok_or_else(|| anyhow!("the previous monitor output is still blocked; try again or restart the session"))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, ready_rx) = channel();
-        let thread = streams::spawn_render(RenderJob {
+        let spawned = streams::spawn_render(RenderJob {
             simple: playback,
             consumer,
             shared: self.shared.clone(),
@@ -285,7 +314,14 @@ impl Session {
             bounds: self.bounds,
             frames: self.frames,
             ready,
-        })?;
+        });
+        let thread = match spawned {
+            Ok(thread) => thread,
+            Err((e, consumer)) => {
+                self.monitor_consumer = Some(consumer);
+                return Err(e);
+            }
+        };
         match await_ready(&ready_rx) {
             Ok(_) => {
                 self.shared.monitor_active.store(true, Release);
@@ -294,9 +330,7 @@ impl Session {
             }
             Err(e) => {
                 stop.store(true, Release);
-                if let Ok(consumer) = thread.join() {
-                    self.monitor_consumer = Some(consumer);
-                }
+                self.reclaim_monitor(thread);
                 Err(e.context("monitor did not start"))
             }
         }
@@ -306,9 +340,15 @@ impl Session {
         self.shared.monitor_active.store(false, Release);
         if let Some(run) = self.monitor.take() {
             run.stop.store(true, Release);
-            if let Ok(consumer) = run.thread.join() {
-                self.monitor_consumer = Some(consumer);
-            }
+            self.reclaim_monitor(run.thread);
+        }
+    }
+
+    /// Takes the ring back from a monitor thread that was told to stop.
+    fn reclaim_monitor(&mut self, thread: JoinHandle<Consumer<f32>>) {
+        match join_within(thread, JOIN_LIMIT) {
+            Ok(consumer) => self.monitor_consumer = consumer,
+            Err(blocked) => self.stuck_monitor = Some(blocked),
         }
     }
 
@@ -320,17 +360,12 @@ impl Session {
     fn shutdown(&mut self) {
         self.shared.stop.store(true, Release);
         self.stop_monitor();
-        if let Some(handle) = self.status_thread.take() {
-            let _ = handle.join();
+        let service = [self.status_thread.take(), self.watchdog_thread.take(), self.capture_thread.take()];
+        for thread in service.into_iter().flatten() {
+            let _ = join_within(thread, JOIN_LIMIT);
         }
-        if let Some(handle) = self.watchdog_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.capture_thread.take() {
-            join_capture(handle);
-        }
-        if let Some(handle) = self.render_thread.take() {
-            let _ = handle.join();
+        if let Some(thread) = self.render_thread.take() {
+            let _ = join_within(thread, JOIN_LIMIT);
         }
         self.stopped.emit(&self.links.events);
     }
@@ -362,5 +397,30 @@ fn await_ready(rx: &Receiver<Result<u64, String>>) -> Result<u64> {
         Ok(Ok(latency_us)) => Ok(latency_us),
         Ok(Err(message)) => Err(anyhow!(message)),
         Err(_) => Err(anyhow!("thread did not report readiness")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// When the watchdog reports a write that began at `from` and never returned.
+    fn noticed_after(from: Duration) -> Duration {
+        let begun = Instant::now();
+        let mut rendered = Progress::new(0, begun);
+        let mut at = Duration::ZERO;
+        loop {
+            at += WATCHDOG_TICK;
+            let count = at.min(from).as_millis() as u64;
+            if rendered.stalled(count, begun + at, render_limit(at)) {
+                return at - from;
+            }
+        }
+    }
+
+    #[test]
+    fn an_output_may_wake_up_slowly_but_a_later_stall_is_noticed_quickly() {
+        assert!(noticed_after(Duration::ZERO) >= Duration::from_secs(5));
+        assert!(noticed_after(Duration::from_secs(60)) <= STALL_LIMIT + WATCHDOG_TICK);
     }
 }

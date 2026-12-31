@@ -50,6 +50,8 @@ pub struct Supervisor<B: Backend> {
     /// When the current session opened, and how many attempts it took to get there.
     opened_at: Option<Instant>,
     streak: u32,
+    /// Times how long opening takes; replaced in tests.
+    clock: Box<dyn Fn() -> Instant>,
 }
 
 /// Delay before retry `attempt` (1-based): 250 ms doubling, capped at 2 s.
@@ -71,6 +73,7 @@ impl<B: Backend> Supervisor<B> {
             retry: None,
             opened_at: None,
             streak: 0,
+            clock: Box::new(Instant::now),
         }
     }
 
@@ -226,11 +229,14 @@ impl<B: Backend> Supervisor<B> {
         }
         let Retry { attempt, cause, .. } = self.retry.take().expect("checked above");
         let Some(request) = self.last.clone() else { return };
+        // Opening can take seconds (a Bluetooth headset, a wedged driver). That time is not time the session
+        // ran, so counting it would make a device that keeps failing look stable.
+        let opening = (self.clock)();
         match self.open(&request) {
             Ok(session) => {
                 eprintln!("supervisor: reconnected after {attempt} attempt(s)");
                 self.session = Some(session);
-                self.opened_at = Some(now);
+                self.opened_at = Some(now + (self.clock)().saturating_duration_since(opening));
                 self.streak = attempt;
             }
             Err(e) => self.schedule(attempt + 1, cause, Some(format!("{e:#}"))),
@@ -250,6 +256,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         fail_next: u32,
+        open_takes: Duration,
+        /// Time spent in `start` so far, which drives the supervisor's clock.
+        opening: Arc<Mutex<Duration>>,
         log: Arc<Mutex<Vec<String>>>,
         last_links: Option<SessionLinks>,
     }
@@ -262,6 +271,7 @@ mod tests {
                 self.log.lock().unwrap().push("start-fail".into());
                 return Err(anyhow!("device busy"));
             }
+            *self.opening.lock().unwrap() += self.open_takes;
             self.log.lock().unwrap().push(format!("start:{}:{}", req.input, req.monitor_enabled));
             self.last_links = Some(links.clone());
             let _ = links.events.send(Event::Started {
@@ -296,7 +306,10 @@ mod tests {
         let (ctx, _crx) = channel();
         let fake = Fake { fail_next, ..Fake::default() };
         let log = fake.log.clone();
-        (Supervisor::new(fake, Arc::new(Controller::default()), etx, ctx), erx, log)
+        let (epoch, opening) = (Instant::now(), fake.opening.clone());
+        let mut sup = Supervisor::new(fake, Arc::new(Controller::default()), etx, ctx);
+        sup.clock = Box::new(move || epoch + *opening.lock().unwrap());
+        (sup, erx, log)
     }
 
     fn start_cmd() -> Command {
@@ -393,6 +406,20 @@ mod tests {
 
     fn reconnect_attempts(rx: &Receiver<Event>) -> Vec<u32> {
         rx.try_iter().filter_map(|e| if let Event::Reconnecting { attempt, .. } = e { Some(attempt) } else { None }).collect()
+    }
+
+    #[test]
+    fn time_spent_opening_does_not_count_as_running() {
+        let (mut sup, rx, _) = setup(0);
+        sup.handle(start_cmd());
+        let mut t = Instant::now() + STABLE_AFTER;
+        sup.device_lost(1, "input device lost".into(), t);
+        t += RETRY_MAX;
+        sup.backend.open_takes = Duration::from_millis(200);
+        sup.tick(t);
+        // Lost 100 ms short of a stable run, counted from the moment the devices were open.
+        sup.device_lost(sup.session_id, "input device lost".into(), t + STABLE_AFTER + Duration::from_millis(100));
+        assert_eq!(reconnect_attempts(&rx).last(), Some(&2));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use libpulse_simple_binding::Simple;
 use rtrb::Consumer;
 
 use crate::audio::core::ring::RingBounds;
-use crate::audio::core::{Processor, RingRenderer, Shared, FAIL_CAPTURE, FAIL_MONITOR, FAIL_RENDER};
+use crate::audio::core::{spawn_with, Processor, RingRenderer, Shared, FAIL_CAPTURE, FAIL_MONITOR, FAIL_RENDER};
 
 /// Capture and render period. Chosen by measurement in the Docker harness (docs/ and driver/linux/README).
 pub const CAPTURE_PERIOD_MS: f32 = 5.0;
@@ -89,9 +89,10 @@ pub fn spawn_capture(job: CaptureJob) -> Result<JoinHandle<()>> {
     Ok(thread::Builder::new().name("hushcore-capture".into()).spawn(move || capture_loop(job))?)
 }
 
-pub fn spawn_render(job: RenderJob) -> Result<JoinHandle<Consumer<f32>>> {
+/// The thread hands the ring consumer back when it exits; one that cannot be created hands it back at once.
+pub fn spawn_render(job: RenderJob) -> Result<JoinHandle<Consumer<f32>>, (anyhow::Error, Consumer<f32>)> {
     let name = if job.is_main { "hushcore-render" } else { "hushcore-monitor" };
-    Ok(thread::Builder::new().name(name.into()).spawn(move || render_loop(job))?)
+    spawn_with(thread::Builder::new().name(name.into()), job, render_loop).map_err(|(e, job)| (e, job.consumer))
 }
 
 fn latency_us(simple: &Simple) -> u64 {

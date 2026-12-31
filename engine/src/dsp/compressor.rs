@@ -1,6 +1,7 @@
-//! Feed-forward RMS compressor with a block-level envelope (dB domain).
+//! Feed-forward RMS compressor with a block-level envelope (dB domain) and a gain that moves
+//! linearly between blocks.
 
-use super::{detect_len, SquareWindow};
+use super::{detect_len, ramp, SquareWindow};
 
 pub struct DynamicsCompressor {
     sr: f64,
@@ -9,6 +10,7 @@ pub struct DynamicsCompressor {
     attack_ms: f64,
     release_ms: f64,
     env_db: f64,
+    gain: f64,
     level: SquareWindow,
 }
 
@@ -21,6 +23,7 @@ impl DynamicsCompressor {
             attack_ms: 10.0,
             release_ms: 100.0,
             env_db: -60.0,
+            gain: 1.0,
             level: SquareWindow::new(detect_len(sr)),
         }
     }
@@ -33,7 +36,15 @@ impl DynamicsCompressor {
         self.release_ms = release_ms.max(1e-3);
     }
 
-    /// Applies one constant gain to the whole block, computed from the block's envelope.
+    /// Lets audio pass, after one block that moves the gain back to 1.
+    pub fn bypass(&mut self, data: &mut [f32]) {
+        if self.gain != 1.0 && !data.is_empty() {
+            ramp(data, self.gain, 1.0, data.len());
+            self.gain = 1.0;
+        }
+    }
+
+    /// Moves to the gain computed from the block's envelope over the length of the block.
     /// The envelope is advanced by the block duration; the level is the last 10 ms.
     pub fn process(&mut self, data: &mut [f32]) {
         if data.is_empty() {
@@ -54,9 +65,8 @@ impl DynamicsCompressor {
             let excess_db = self.env_db - self.threshold_db;
             gain_db = excess_db * (1.0 / self.ratio.max(1.0) - 1.0);
         }
-        let gain = 10f64.powf(gain_db / 20.0) as f32;
-        for s in data.iter_mut() {
-            *s *= gain;
-        }
+        let gain = 10f64.powf(gain_db / 20.0);
+        ramp(data, self.gain, gain, data.len());
+        self.gain = gain;
     }
 }

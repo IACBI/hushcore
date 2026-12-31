@@ -1,16 +1,21 @@
 //! Blocking client connection to a PulseAudio-protocol server: pipewire-pulse on PipeWire, or PulseAudio.
 //! The non-threaded main loop is pumped by each call until its operation completes, so the calls run
-//! on the control thread only, never on an audio thread.
+//! on the control or watchdog thread only, never on an audio thread. Every call gives up after
+//! `CALL_TIMEOUT`, so a server that stopped answering cannot hang the engine.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use libpulse_binding::callbacks::ListResult;
 use libpulse_binding::context::{Context, FlagSet, State};
-use libpulse_binding::mainloop::standard::{IterateResult, Mainloop};
+use libpulse_binding::mainloop::standard::Mainloop;
 use libpulse_binding::operation::{Operation, State as OperationState};
 use libpulse_binding::proplist::{properties, Proplist};
+use libpulse_binding::time::MicroSeconds;
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One sink or source as the server reports it. `pulse_name` is what connections use; `description`
 /// is the UI name.
@@ -58,20 +63,22 @@ impl Server {
         context
             .connect(None, FlagSet::NOAUTOSPAWN, None)
             .map_err(|e| anyhow!("no PulseAudio or PipeWire server reachable: {e}"))?;
+        let deadline = Instant::now() + CALL_TIMEOUT;
         loop {
             match context.get_state() {
                 State::Ready => break,
                 State::Failed | State::Terminated => bail!("PulseAudio connection failed"),
                 _ => {}
             }
-            pump(&mut mainloop)?;
+            pump(&mut mainloop, deadline)?;
         }
         Ok(Self { context, mainloop })
     }
 
     fn wait<T: ?Sized>(&mut self, op: Operation<T>) -> Result<()> {
+        let deadline = Instant::now() + CALL_TIMEOUT;
         while op.get_state() == OperationState::Running {
-            pump(&mut self.mainloop)?;
+            pump(&mut self.mainloop, deadline)?;
         }
         Ok(())
     }
@@ -136,8 +143,9 @@ impl Server {
         Ok(rows.take())
     }
 
-    /// Loads a server module and returns its index. The server reports failure as `u32::MAX`.
-    pub fn load_module(&mut self, module: &str, args: &str) -> Result<u32> {
+    /// Loads a server module and returns its index, or `None` when the server refused, which it reports as
+    /// `u32::MAX`. After an error the server may still load it.
+    pub fn load_module(&mut self, module: &str, args: &str) -> Result<Option<u32>> {
         let slot = Rc::new(RefCell::new(u32::MAX));
         let out = slot.clone();
         let op = self.context.introspect().load_module(module, args, move |index| {
@@ -145,10 +153,7 @@ impl Server {
         });
         self.wait(op)?;
         let index = *slot.borrow();
-        if index == u32::MAX {
-            bail!("the server refused to load {module} with \"{args}\"");
-        }
-        Ok(index)
+        Ok((index != u32::MAX).then_some(index))
     }
 
     /// Unloads a module by index. Returns false when the server refused.
@@ -164,9 +169,15 @@ impl Server {
     }
 }
 
-fn pump(mainloop: &mut Mainloop) -> Result<()> {
-    match mainloop.iterate(true) {
-        IterateResult::Success(_) => Ok(()),
-        other => bail!("PulseAudio main loop stopped: {other:?}"),
+/// One main loop iteration that waits for events until `deadline` at the latest.
+fn pump(mainloop: &mut Mainloop, deadline: Instant) -> Result<()> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        bail!("the audio server did not answer within {} s", CALL_TIMEOUT.as_secs());
     }
+    let stopped = |e| anyhow!("PulseAudio main loop stopped: {e}");
+    mainloop.prepare(Some(MicroSeconds(left.as_micros() as u64))).map_err(stopped)?;
+    mainloop.poll().map_err(stopped)?;
+    mainloop.dispatch().map_err(stopped)?;
+    Ok(())
 }

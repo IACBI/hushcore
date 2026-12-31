@@ -8,10 +8,12 @@
 #   --help      Show this help and exit.
 #
 # Without options: the dashboard is built only when backend/static is missing, venv is created
-# once, backend/requirements.txt is installed again only when it changes, and you are asked once
-# whether to install HQ AI when DeepFilterNet cannot be imported (only in an interactive shell).
+# once (and again when its Python no longer runs), backend/requirements.txt is installed again only
+# when it changes, and every start in an interactive shell asks whether to install HQ AI until
+# DeepFilterNet is installed.
 # The native audio engine is built with cargo only when no engine binary exists yet, or with
-# --rebuild. Without Rust the Python engine is used.
+# --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
+# hushcore-engine.old-N after a successful build. Without Rust the Python engine is used.
 set -euo pipefail
 
 ENGINE_NAME="hushcore-engine"
@@ -68,17 +70,22 @@ build_dashboard() {
     fi
 
     cd frontend
-    if [ ! -d node_modules ]; then
+    if [ ! -f package-lock.json ]; then
         echo "Installing frontend dependencies..."
-        if [ -f package-lock.json ]; then
-            npm ci || fail "npm install failed."
-        else
-            npm install || fail "npm install failed."
-        fi
+        npm install || fail "npm install failed."
+    # The stamp is written after a complete install, so an interrupted one or a new lock file is redone.
+    elif ! cmp -s package-lock.json node_modules/.hushcore-lock 2>/dev/null; then
+        echo "Installing frontend dependencies..."
+        npm ci || fail "npm install failed."
+        cp package-lock.json node_modules/.hushcore-lock
     fi
     echo "Compiling the dashboard with Vite..."
     npm run build || fail "Vite build failed."
     cd ..
+}
+
+ai_supports_python() {
+    "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)"
 }
 
 install_ai_components() {
@@ -93,8 +100,28 @@ install_ai_components() {
     "$VENV_PY" -m pip install -r backend/requirements-ai.txt || return 1
 }
 
+# Runs it instead of looking for the file: venv breaks when the Python it was made from is removed,
+# and an interrupted creation leaves one without pip.
+venv_works() {
+    "$VENV_PY" -c "import sys, pip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >/dev/null 2>&1
+}
+
 engine_present() {
     [ -f "backend/bin/$ENGINE_NAME" ] || [ -f "engine/target/release/$ENGINE_NAME" ]
+}
+
+# The backend prefers backend/bin, so an engine there would hide the one just built.
+set_aside_old_engine() {
+    [ -f "backend/bin/$ENGINE_NAME" ] || return 0
+    local n=1
+    while [ -e "backend/bin/$ENGINE_NAME.old-$n" ]; do
+        n=$((n + 1))
+    done
+    if mv "backend/bin/$ENGINE_NAME" "backend/bin/$ENGINE_NAME.old-$n"; then
+        echo "The engine that was in backend/bin is now $ENGINE_NAME.old-$n, so the new build is used."
+    else
+        echo "[WARNING] backend/bin/$ENGINE_NAME could not be renamed. It is still used instead of the new build."
+    fi
 }
 
 echo "==================================================="
@@ -116,9 +143,13 @@ fi
 
 echo
 echo "[2/3] Python environment"
-if [ ! -x "$VENV_PY" ]; then
+if ! venv_works; then
+    if [ -d venv ]; then
+        echo "The virtual environment in venv does not work, for example because its Python was removed."
+        echo "Deleting and creating it again. If you had installed the HQ AI components, install them again."
+    fi
     echo "Creating virtual environment in venv..."
-    python3 -m venv venv || fail "Could not create the virtual environment in venv. On Debian or Ubuntu install python3-venv."
+    python3 -m venv --clear venv || fail "Could not create the virtual environment in venv. On Debian or Ubuntu install python3-venv."
     "$VENV_PY" -m pip install --quiet --upgrade pip || echo "[WARNING] Could not upgrade pip. Continuing with the bundled version."
 fi
 
@@ -138,7 +169,13 @@ echo
 echo "HQ AI components (optional)"
 if [ "$FLAG_NOAI" = 0 ]; then
     install_ai=0
-    if [ "$FLAG_AI" = 1 ]; then
+    if "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1 && [ "$FLAG_AI" = 0 ]; then
+        :
+    elif ! ai_supports_python; then
+        echo "HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions."
+        echo "Eco DSP noise suppression works with this Python. To use HQ AI, install Python 3.11, delete the"
+        echo "venv folder and start HushCore with Python 3.11 as python3."
+    elif [ "$FLAG_AI" = 1 ]; then
         install_ai=1
     elif ! "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1; then
         echo "PyTorch and DeepFilterNet are not installed. Eco DSP noise suppression works without them."
@@ -161,8 +198,15 @@ echo "Native audio engine (optional)"
 if [ "$FLAG_REBUILD" = 1 ] || ! engine_present; then
     if command -v cargo >/dev/null 2>&1; then
         echo "Building the native engine with cargo (release)..."
-        cargo build --release --manifest-path engine/Cargo.toml || echo "[WARNING] Native engine build failed. HushCore will use the Python engine."
-    elif ! engine_present; then
+        # The backend looks in engine/target, whatever CARGO_TARGET_DIR or a cargo config says.
+        if cargo build --release --manifest-path engine/Cargo.toml --target-dir engine/target; then
+            set_aside_old_engine
+        else
+            echo "[WARNING] Native engine build failed. HushCore uses an engine built earlier, or else the Python engine."
+        fi
+    elif engine_present; then
+        echo "[WARNING] Rust (cargo) was not found, so the native engine was not rebuilt."
+    else
         echo "Rust (cargo) was not found, so the Python engine will be used."
         echo "Install Rust from https://rustup.rs/ to enable the native engine. This is optional."
     fi

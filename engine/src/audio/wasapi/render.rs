@@ -6,20 +6,18 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use anyhow::Result;
 use rtrb::Consumer;
 use windows::Win32::Media::Audio::{IAudioClient, IAudioRenderClient};
 
 use super::clients::{InitKind, Opened};
-use super::com::{buffer_slice, ComInit, MmcssGuard, MtaPayload, Wait};
+use super::com::{buffer_slice, is_alive, ComInit, EventStall, MmcssGuard, MtaPayload, Wait, EVENT_WAIT_MS};
 use super::format::{write_mono, StreamFormat};
 use super::clients::SILENT_FLAG;
 use crate::audio::core::ring::RingBounds;
-use crate::audio::core::{RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
+use crate::audio::core::{spawn_with, RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
 
 pub struct RenderJob {
     pub opened: Opened,
-    pub service: IAudioRenderClient,
     pub consumer: Consumer<f32>,
     pub shared: Arc<Shared>,
     pub stop: Arc<AtomicBool>,
@@ -29,26 +27,32 @@ pub struct RenderJob {
     pub ready: Sender<Result<(), String>>,
 }
 
-/// The thread hands the ring consumer back when it exits, so the monitor can be restarted later.
-pub fn spawn(job: RenderJob) -> Result<JoinHandle<Consumer<f32>>> {
+/// The thread hands the ring consumer back when it exits, so the monitor can be restarted later. A thread that
+/// cannot be created hands it back at once.
+pub fn spawn(job: RenderJob) -> Result<JoinHandle<Consumer<f32>>, (anyhow::Error, Consumer<f32>)> {
     let name = if job.is_main { "hushcore-render" } else { "hushcore-monitor" };
-    let payload = MtaPayload(job);
-    Ok(thread::Builder::new().name(name.into()).spawn(move || {
-        let payload = payload;
-        run(payload.0)
-    })?)
+    let builder = thread::Builder::new().name(name.into());
+    spawn_with(builder, MtaPayload(job), |payload| run(payload.0)).map_err(|(e, payload)| (e, payload.0.consumer))
 }
 
 fn run(job: RenderJob) -> Consumer<f32> {
-    let RenderJob { opened, service, consumer, shared, stop, is_main, muted, bounds, ready } = job;
     let _com = match ComInit::new() {
         Ok(c) => c,
+        Err(e) => {
+            let _ = job.ready.send(Err(format!("{e:#}")));
+            return job.consumer;
+        }
+    };
+    let _mmcss = MmcssGuard::enter_pro_audio();
+    // Moved into locals declared after `_com`, so the COM objects are released before CoUninitialize.
+    let RenderJob { opened, consumer, shared, stop, is_main, muted, bounds, ready } = job;
+    let service = match opened.render_service() {
+        Ok(service) => service,
         Err(e) => {
             let _ = ready.send(Err(format!("{e:#}")));
             return consumer;
         }
     };
-    let _mmcss = MmcssGuard::enter_pro_audio();
 
     let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds);
     if !is_main {
@@ -88,20 +92,18 @@ fn run(job: RenderJob) -> Consumer<f32> {
     }
     let _ = ready.send(Ok(()));
 
+    let mut stall = EventStall::default();
     let mut failed = false;
     while !stop.load(Relaxed) {
-        match opened.event.wait(100) {
-            Wait::Signaled => {}
-            Wait::TimedOut => continue,
-            Wait::Failed => {
-                failed = true;
-                break;
+        let alive = match opened.event.wait(EVENT_WAIT_MS) {
+            Wait::Signaled => {
+                stall.signalled();
+                stop.load(Relaxed) || renderer.tick().is_ok()
             }
-        }
-        if stop.load(Relaxed) {
-            break;
-        }
-        if renderer.tick().is_err() {
+            Wait::TimedOut => !stall.timed_out() && is_alive(&renderer.client),
+            Wait::Failed => false,
+        };
+        if !alive {
             failed = true;
             break;
         }

@@ -1,9 +1,11 @@
 name: Release
 
 # Builds every platform's artifacts for a version tag and attaches them to a draft GitHub release.
-# Pushes to release-* branches and manual runs build and check every artifact without publishing.
+# Pushes to release-* branches and manual runs, also those started on a tag, build and check every
+# artifact without publishing.
 # Signing for distribution (driver attestation, Developer ID, notarization) is a separate,
 # credentialed step; see docs/SIGNING.md. The artifacts here are labelled by their signing state.
+# Actions are pinned to the commit of the release named beside them: a tag can be moved.
 
 on:
   push:
@@ -15,8 +17,8 @@ permissions:
   contents: read
 
 env:
-  # Tag name for a release; "dry-run" when started by hand.
-  RELEASE_NAME: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
+  # Tag name for a release; "dry-run" for branches and manual runs.
+  RELEASE_NAME: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
 
 jobs:
   engine:
@@ -26,7 +28,7 @@ jobs:
           - os: windows-latest
             name: windows-x64
             binary: hushcore-engine.exe
-          - os: macos-14
+          - os: macos-15
             name: macos-universal
             binary: hushcore-engine
           - os: ubuntu-24.04
@@ -34,12 +36,13 @@ jobs:
             binary: hushcore-engine
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install PulseAudio client headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpulse-dev pkg-config
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - name: Test
         run: cargo test --release --locked --manifest-path engine/Cargo.toml
@@ -74,7 +77,7 @@ jobs:
         run: |
           chmod +x "engine/target/release/${{ matrix.binary }}"
           zip -qj "hushcore-engine-${RELEASE_NAME}-${{ matrix.name }}.zip" "engine/target/release/${{ matrix.binary }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: engine-${{ matrix.name }}
           path: hushcore-engine-*.zip
@@ -83,8 +86,8 @@ jobs:
   windows-driver:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: microsoft/setup-msbuild@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
       - name: Test-signing certificate
         shell: pwsh
         run: |
@@ -113,27 +116,29 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
+          # The public half of the test certificate; the private key stays in this runner's store.
+          Copy-Item "$env:RUNNER_TEMP\hushcore-test.cer" dist\driver\windows\
           # Keep the repository layout: install-driver.ps1 resolves dist\driver\windows\<arch> two levels up.
           7z a "hushcore-driver-$env:RELEASE_NAME-windows-testsigned.zip" `
               scripts\windows\install-driver.ps1 scripts\windows\uninstall-driver.ps1 dist\driver\windows | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: driver-windows
           path: hushcore-driver-*.zip
           if-no-files-found: error
 
   macos-plugin:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash scripts/macos/build-plugin.sh
       - name: Package
         run: |
           # Keep the repository layout: install-plugin.sh looks for dist/driver/macos two levels up.
           zip -qry "hushcore-plugin-${RELEASE_NAME}-macos-adhoc.zip" \
             scripts/macos/install-plugin.sh scripts/macos/uninstall-plugin.sh dist/driver/macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: plugin-macos
           path: hushcore-plugin-*.zip
@@ -145,16 +150,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Tag matches the engine version
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)
           if [ "v$version" != "$RELEASE_NAME" ]; then
             echo "Tag $RELEASE_NAME does not match engine/Cargo.toml version $version" >&2
             exit 1
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           merge-multiple: true
@@ -169,13 +174,13 @@ jobs:
           cat SHA256SUMS
           for f in *.zip; do unzip -tq "$f" > /dev/null || { echo "corrupt archive: $f" >&2; exit 1; }; done
       - name: Keep the dry-run artifacts
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        if: ${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-dry-run
           path: artifacts/
       - name: Draft release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

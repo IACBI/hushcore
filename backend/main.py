@@ -1,27 +1,27 @@
-import os
 import asyncio
+import importlib.util
 import json
 import logging
+import os
 import secrets
 import sys
 import threading
-import time
-import urllib.request
 import webbrowser
+from typing import NamedTuple
+
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from config import load_settings, save_settings, validate_and_coerce
-from audio_processor import AudioProcessor
 from engine_client import NativeEngineClient
 import virtual_device
 from presets import (
     BUILTIN_PRESETS,
     delete_user_preset,
+    PresetsUnreadableError,
     find_preset,
     get_user_presets,
     sanitize_preset_name,
@@ -55,14 +55,14 @@ app = FastAPI(title="Voice Enhancement App API")
 
 # Tests extend ALLOWED_HOSTS to admit the TestClient's "testserver" host.
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
-ALLOWED_ORIGINS = {
-    f"http://127.0.0.1:{PORT}",
-    f"http://localhost:{PORT}",
-    "http://127.0.0.1:3000",
-    "http://localhost:3000",
-}
+if PORT == 80:
+    ALLOWED_HOSTS |= {"127.0.0.1", "localhost"}  # browsers leave the default port out
+ALLOWED_ORIGINS = {f"http://{host}" for host in ALLOWED_HOSTS}
 AUTH_TIMEOUT_S = 5.0
 WS_UNAUTHENTICATED_LIMIT = 4
+WS_MAX_MESSAGE_BYTES = 64 * 1024
+METRICS_INTERVAL_S = 0.03  # ~33 fps
+IDLE_METRICS_INTERVAL_S = 0.2
 _ws_unauthenticated = 0
 
 def _first_header(scope, name):
@@ -90,17 +90,6 @@ class HostOriginGuard:
                 await PlainTextResponse("Forbidden", status_code=403)(scope, receive, send)
             return
         await self.app(scope, receive, send)
-
-# Enable CORS for frontend development server
-# Restrict CORS to local development and host endpoints to block malicious sites
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=sorted(ALLOWED_ORIGINS),
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type", "X-API-Key"],
-)
-app.add_middleware(HostOriginGuard)
 
 # Generate secure token
 API_KEY = secrets.token_hex(16)
@@ -134,17 +123,19 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault(name, value)
     return response
 
+# Added last, so foreign hosts and origins are turned away before anything else looks at the request.
+app.add_middleware(HostOriginGuard)
+
 def _content_security_policy(nonce):
-    # The dashboard needs 'unsafe-inline' for styles only: index.html has style attributes, and the
-    # Google Fonts stylesheet it links is served from fonts.googleapis.com. The key script is nonce-based.
+    # Everything the dashboard loads comes from this server; the key script is its only inline code.
     return (
         "default-src 'self'; "
         f"script-src 'self' 'nonce-{nonce}'; "
         "connect-src 'self' ws://127.0.0.1:* ws://localhost:*; "
         "img-src 'self' data:; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
-        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "style-src 'self'; "
+        "font-src 'self'; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
 
 # Global settings and the active audio engine
@@ -153,6 +144,44 @@ settings = load_settings()
 # Serializes mutations of settings and engine switches: REST, WebSocket and preset calls run
 # on different threads and the DSP thread reads the same dict.
 settings_lock = threading.RLock()
+
+SAVE_FAILED = "Applied, but settings could not be written to disk. They will be lost on exit."
+RESTART_FAILED = "Applied, but the audio engine could not restart with it."
+
+class _SettingsSaver:
+    """Writes settings.json, either now or shortly after the last of a series of changes.
+
+    A moving slider sends about 20 changes a second and every write ends in an fsync.
+    """
+
+    DELAY_S = 0.5
+
+    def __init__(self):
+        self._timer = None
+        self.failed = False
+
+    def save(self):
+        with settings_lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self.failed = not save_settings(settings)
+            return not self.failed
+
+    def save_soon(self):
+        with settings_lock:
+            if self._timer is None:
+                self._timer = threading.Timer(self.DELAY_S, self.flush)
+                self._timer.daemon = True
+                self._timer.start()
+
+    def flush(self):
+        """Write now if a delayed write is pending or the last one failed."""
+        with settings_lock:
+            if self._timer is not None or self.failed:
+                self.save()
+
+settings_saver = _SettingsSaver()
 
 ENGINE_AUTO = "auto"
 ENGINE_NATIVE = "native"
@@ -195,17 +224,28 @@ def _native_command():
 def _engine_name(engine):
     return getattr(engine, "engine_name", ENGINE_PYTHON)
 
+def _hq_ai_available():
+    if _python_engine is not None:
+        return bool(_python_engine.df_available)
+    return all(importlib.util.find_spec(name) is not None for name in ("torch", "df"))
+
 def _desired_engine():
     if engine_mode == ENGINE_PYTHON:
         return ENGINE_PYTHON
-    # VST3 hosting exists only in the Python engine.
+    # VST3 hosting and HQ AI exist only in the Python engine. HQ AI has a fallback in the native
+    # engine (Eco DSP), so an explicit choice of the native engine wins over it.
     if settings.get("vst_enabled"):
+        return ENGINE_PYTHON
+    if engine_mode == ENGINE_AUTO and settings.get("ns_mode") == "high" and _hq_ai_available():
         return ENGINE_PYTHON
     if _native_command() is None:
         if engine_mode == ENGINE_NATIVE:
             logger.warning("Native engine requested but %s was not found; using the Python engine", _native_exe_name())
         return ENGINE_PYTHON
     return ENGINE_NATIVE
+
+class EngineUnavailableError(RuntimeError):
+    """The Python engine cannot be loaded, e.g. because PortAudio is not installed."""
 
 def _create_engine(name):
     global _python_engine
@@ -215,34 +255,58 @@ def _create_engine(name):
             return NativeEngineClient(settings, command)
         logger.warning("Native engine binary not found; using the Python engine")
     if _python_engine is None:
+        try:
+            # Imported on use: a missing PortAudio library must not stop the native engine.
+            from audio_processor import AudioProcessor
+        except Exception as e:  # sounddevice raises its own error type when PortAudio finds no sound server
+            raise EngineUnavailableError(f"The Python audio engine is not available: {e}") from e
         _python_engine = AudioProcessor(settings)
     return _python_engine
 
-processor = _create_engine(_desired_engine())
+def _create_initial_engine():
+    try:
+        return _create_engine(_desired_engine())
+    except EngineUnavailableError as e:
+        if _native_command() is None:
+            raise
+        logger.error("%s Using the native engine.", e)
+        return _create_engine(ENGINE_NATIVE)
+
+processor = _create_initial_engine()
 
 def _switch_engine(target):
-    """Make `target` the active engine, restarting it if the old engine was running. Caller holds settings_lock."""
+    """Make `target` the active engine, restarting it if the old engine was running. Caller holds settings_lock.
+
+    Returns False if the new engine did not start. Raises EngineUnavailableError, leaving the
+    current engine untouched, if there is no such engine.
+    """
     global processor
-    if _engine_name(processor) == target:
-        return
     previous = processor
+    if _engine_name(previous) == target:
+        return True
+    replacement = _create_engine(target)
+    if replacement is previous:
+        return True
     was_running = previous.running.is_set()
     if was_running:
         previous.stop()
     if _engine_name(previous) == ENGINE_NATIVE:
         previous.shutdown()
-    processor = _create_engine(target)
+    processor = replacement
     processor.update_settings(settings)
-    if processor is not previous and _engine_name(previous) == ENGINE_PYTHON:
+    if _engine_name(previous) == ENGINE_PYTHON:
         # Keeps the idle Python engine's VST3 state in line with the settings.
         previous.update_settings(settings)
     logger.info("Audio engine is now %s", _engine_name(processor))
-    if was_running:
-        _start_active_engine()
+    return _start_active_engine() if was_running else True
 
 def _reconcile_engine():
     """Switch to the engine that the current mode and settings call for. Caller holds settings_lock."""
-    _switch_engine(_desired_engine())
+    if _desired_engine() == ENGINE_PYTHON:
+        # Whether the HQ AI model loads is known only once this engine exists. If it does not, the
+        # native engine may be the better choice after all.
+        _create_engine(ENGINE_PYTHON)
+    return _switch_engine(_desired_engine())
 
 def _start_active_engine():
     """Start the active engine; a native engine that cannot start hands over to Python. Caller holds settings_lock."""
@@ -251,10 +315,17 @@ def _start_active_engine():
     if _engine_name(processor) != ENGINE_NATIVE:
         return False
     logger.warning("Native engine failed to start; falling back to the Python engine")
-    _switch_engine(ENGINE_PYTHON)
+    try:
+        _switch_engine(ENGINE_PYTHON)
+    except EngineUnavailableError as e:
+        logger.error("%s", e)
+        return False
     return processor.start()
 
 def _restart_active_engine():
+    if _engine_name(processor) != _desired_engine():
+        # Python took over from a native engine that could not start; the change may have cured that.
+        return _reconcile_engine()
     processor.stop()
     processor.update_settings(settings)
     return _start_active_engine()
@@ -285,42 +356,59 @@ class PresetRequest(BaseModel):
 class EngineRequest(BaseModel):
     engine: str
 
-def apply_setting(key, value, *, persist=True):
-    """Validate, store and push one setting to the processor. Returns (ok, error)."""
+class SettingResult(NamedTuple):
+    ok: bool
+    error: str | None = None
+    warning: str | None = None  # stored and applied, but something the user should know went wrong
+
+def apply_setting(key, value, *, persist=True, defer_save=False):
+    """Validate, store and push one setting to the processor."""
     with settings_lock:
         coerced_val, error = validate_and_coerce(key, value)
         if error is not None:
-            return False, error
+            return SettingResult(False, error)
 
+        previous_val = settings[key]
+        engine_before = _desired_engine()
         settings[key] = coerced_val
-        if persist:
-            save_settings(settings)
+        if key == "input_gain":
+            settings["input_gain_review"] = False  # any choice of a gain answers the question
+        try:
+            started = _push_setting(key, coerced_val, previous_val, _desired_engine() != engine_before)
+        except EngineUnavailableError as e:
+            settings[key] = previous_val
+            return SettingResult(False, str(e))
 
-        # Process device restarts or toggle monitoring
-        if key in ["input_device", "output_device"]:
-            _restart_active_engine()
-        elif key == "audio_mode":
-            # Only a running pipeline needs the new stream mode; a stopped one picks it up on START.
-            if processor.running.is_set():
-                _restart_active_engine()
-            else:
-                processor.update_settings(settings)
-        elif key == "vst_enabled":
-            _reconcile_engine()
-            processor.update_settings(settings)
+        saved = True
+        if persist and defer_save:
+            settings_saver.save_soon()  # a failure shows up as `save_failed` in the metrics
+        elif persist:
+            saved = settings_saver.save()
+        warnings = ([] if started else [RESTART_FAILED]) + ([] if saved else [SAVE_FAILED])
+    return SettingResult(True, warning=" ".join(warnings) or None)
+
+def _push_setting(key, value, previous_value, needs_other_engine):
+    """Apply a stored setting to the engine. Returns False if the engine did not come back. Caller holds settings_lock."""
+    if needs_other_engine:
+        started = _reconcile_engine()
+        # Python may already be active as the fallback, and has not seen this change then.
+        processor.update_settings(settings)
+        return started
+    if key in ("input_device", "output_device", "audio_mode") and processor.running.is_set():
+        # Only a running pipeline needs new streams; a stopped one picks these up on START.
+        return _restart_active_engine()
+    if key in ("monitor_enabled", "monitor_device"):
+        processor.settings[key] = value
+        if settings["monitor_enabled"]:
+            processor.start_monitoring(settings["monitor_device"])
         elif key == "monitor_enabled":
-            processor.settings[key] = coerced_val
-            if coerced_val:
-                processor.start_monitoring(settings["monitor_device"])
-            else:
-                processor.stop_monitoring()
-        elif key == "monitor_device":
-            processor.settings[key] = coerced_val
-            if settings["monitor_enabled"]:
-                processor.start_monitoring(coerced_val)
-        else:
-            processor.update_settings(settings)
-    return True, None
+            processor.stop_monitoring()
+        return True
+    if key == "vst_path" and value == previous_value and hasattr(processor, "reload_vst"):
+        processor.reload_vst()  # LOAD pressed again, e.g. after the file was repaired
+        return True
+    processor.update_settings(settings)
+    return True
 
 def _settings_snapshot():
     with settings_lock:
@@ -330,29 +418,32 @@ def _settings_snapshot():
 def health():
     return {"status": "ok", "version": APP_VERSION}
 
-def _virtual_device_status(devices):
-    """Status of HushCore's virtual microphone: the native engine's report when it is active, else the device list."""
-    if _engine_name(processor) == ENGINE_NATIVE:
-        reply = processor.virtual_device()
-        if reply is not None:
-            return virtual_device.status_from_engine(reply)
-    return virtual_device.status_from_devices(devices)
+def _devices_and_virtual_device():
+    """Device lists and the status of HushCore's virtual microphone, from as few enumerations as possible."""
+    current = processor
+    try:
+        devices = dict(current.get_devices())
+        if "virtual_device" in devices:
+            report = devices.pop("virtual_device")  # came with the native engine's device list
+        elif _engine_name(current) == ENGINE_NATIVE:
+            report = current.virtual_device()
+        else:
+            report = None
+    except Exception as e:
+        logger.exception("Could not list audio devices")
+        raise HTTPException(status_code=500, detail=str(e))
+    if report is not None:
+        return devices, virtual_device.status_from_engine(report)
+    return devices, virtual_device.status_from_devices(devices)
 
 @app.get("/api/devices")
 def get_devices():
-    try:
-        devices = processor.get_devices()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    return {**devices, "virtual_device": _virtual_device_status(devices)}
+    devices, status = _devices_and_virtual_device()
+    return {**devices, "virtual_device": status}
 
 @app.get("/api/virtual-device")
 def get_virtual_device():
-    try:
-        devices = processor.get_devices()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    return _virtual_device_status(devices)
+    return _devices_and_virtual_device()[1]
 
 @app.get("/api/settings")
 def get_settings():
@@ -360,10 +451,15 @@ def get_settings():
 
 @app.post("/api/settings")
 def update_setting(update: SettingUpdate):
-    ok, error = apply_setting(update.key, update.value)
-    if not ok:
-        raise HTTPException(status_code=400, detail=error)
-    return {"status": "success", "settings": _settings_snapshot()}
+    result = apply_setting(update.key, update.value)
+    if not result.ok:
+        raise HTTPException(status_code=400, detail=result.error)
+    return {
+        "status": "success",
+        "settings": _settings_snapshot(),
+        "warning": result.warning,
+        "vst": {"loaded": processor.vst_plugin is not None, "failed": bool(processor.vst_failed)},
+    }
 
 @app.get("/api/presets")
 def list_presets():
@@ -375,13 +471,25 @@ def apply_preset(body: PresetRequest):
     if values is None:
         raise HTTPException(status_code=404, detail="Preset not found")
 
+    warnings = []
     with settings_lock:
         for key, value in values.items():
-            ok, error = apply_setting(key, value, persist=False)
-            if not ok:
-                logger.warning("Preset value rejected: %s", error)
-        save_settings(settings)
-    return {"status": "success", "settings": _settings_snapshot()}
+            result = apply_setting(key, value, persist=False)
+            if not result.ok:
+                logger.warning("Preset value rejected: %s", result.error)
+            if result.warning:
+                warnings.append(result.warning)
+        if not settings_saver.save():
+            warnings.append(SAVE_FAILED)
+    return {"status": "success", "settings": _settings_snapshot(), "warning": " ".join(warnings) or None}
+
+def _presets_error(e):
+    logger.error("Could not update user presets: %s", e)
+    if isinstance(e, PresetsUnreadableError):
+        detail = "user_presets.json is damaged. It was left unchanged; repair or move it, then try again."
+    else:
+        detail = "Could not write presets file"
+    return HTTPException(status_code=500, detail=detail)
 
 @app.post("/api/presets")
 def save_preset(body: PresetRequest):
@@ -395,37 +503,47 @@ def save_preset(body: PresetRequest):
     try:
         saved = save_user_preset(name, current)
     except OSError as e:
-        logger.error("Could not save user preset: %s", e)
-        raise HTTPException(status_code=500, detail="Could not write presets file")
+        raise _presets_error(e)
     return {"status": "success", "name": name, "preset": saved}
 
 @app.delete("/api/presets/{name}")
 def remove_preset(name: str):
-    if not delete_user_preset(name):
+    try:
+        deleted = delete_user_preset(name)
+    except OSError as e:
+        raise _presets_error(e)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Preset not found")
     return {"status": "success"}
 
 @app.post("/api/vst/show-editor")
 def show_vst_editor():
-    if processor.vst_plugin is not None:
-        try:
-            processor.vst_plugin.show_editor()
-            return {"status": "success", "message": "VST editor opened"}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to open VST editor: {e}")
-    raise HTTPException(status_code=400, detail="No VST3 plugin loaded")
+    current = processor
+    if current.vst_plugin is None:
+        raise HTTPException(status_code=400, detail="No VST3 plugin loaded")
+    try:
+        current.show_vst_editor()
+    except Exception as e:
+        logger.exception("Could not open the VST3 editor")
+        raise HTTPException(status_code=500, detail=f"Failed to open VST editor: {e}")
+    return {"status": "success", "message": "VST editor opened"}
 
 @app.post("/api/start")
 def start_pipeline():
     with settings_lock:
-        success = _start_engine_locked()
+        try:
+            success = _start_engine_locked()
+        except EngineUnavailableError as e:
+            raise HTTPException(status_code=503, detail=str(e))
     if not success:
         raise HTTPException(status_code=500, detail="Failed to start audio pipeline")
     return {"status": "started"}
 
 @app.post("/api/stop")
 def stop_pipeline():
-    processor.stop()
+    # Without the lock this could stop an engine that is just being replaced while the new one starts.
+    with settings_lock:
+        processor.stop()
     return {"status": "stopped"}
 
 @app.get("/api/engine")
@@ -441,9 +559,14 @@ def set_engine(body: EngineRequest):
     with settings_lock:
         if choice == ENGINE_NATIVE and _native_command() is None:
             raise HTTPException(status_code=400, detail=f"Native engine binary ({_native_exe_name()}) was not found")
+        previous_mode = engine_mode
         engine_mode = choice
-        _reconcile_engine()
-    return {"status": "success", **_engine_state()}
+        try:
+            started = _reconcile_engine()
+        except EngineUnavailableError as e:
+            engine_mode = previous_mode
+            raise HTTPException(status_code=503, detail=str(e))
+    return {"status": "success", "warning": None if started else RESTART_FAILED, **_engine_state()}
 
 def _json_default(obj):
     # numpy scalars and arrays from the DSP side
@@ -474,31 +597,38 @@ def build_metrics():
     status.setdefault("engine_notice", None)
     status.setdefault("reconnecting", False)
     status.setdefault("reconnect_reason", None)
+    status["save_failed"] = settings_saver.failed
     return status
 
 async def _handle_ws_message(raw):
+    """Apply one client message. Returns the reply for a message that carries an `id`, else None."""
     try:
         msg = json.loads(raw)
     except (TypeError, ValueError):
         logger.warning("Ignoring malformed WebSocket message")
-        return
+        return None
     if not isinstance(msg, dict) or msg.get("action") != "update_setting":
-        return
+        return None
 
     key = msg.get("key")
     try:
-        ok, error = await asyncio.to_thread(apply_setting, key, msg.get("value"))
+        result = await asyncio.to_thread(apply_setting, key, msg.get("value"), defer_save=True)
     except Exception:
         logger.exception("Failed to apply WebSocket setting %r", key)
-        return
-    if not ok:
-        logger.warning("Rejected WebSocket setting: %s", error)
+        result = SettingResult(False, "Internal error")
+    if not result.ok:
+        logger.warning("Rejected WebSocket setting: %s", result.error)
+    if not isinstance(msg.get("id"), int):
+        return None
+    return {"action": "setting_result", "id": msg["id"], "key": key, **result._asdict()}
 
 async def _ws_authenticated(websocket: WebSocket) -> bool:
     try:
         message = await asyncio.wait_for(websocket.receive(), timeout=AUTH_TIMEOUT_S)
     except asyncio.TimeoutError:
         return False
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code") or 1005)
     text = message.get("text")
     if text is None:
         return False
@@ -525,6 +655,8 @@ async def websocket_endpoint(websocket: WebSocket):
     _ws_unauthenticated += 1
     try:
         authenticated = await _ws_authenticated(websocket)
+    except WebSocketDisconnect:
+        return
     finally:
         _ws_unauthenticated -= 1
     if not authenticated:
@@ -534,11 +666,12 @@ async def websocket_endpoint(websocket: WebSocket):
 
     async def send_metrics():
         while True:
+            metrics = build_metrics()
             try:
-                await websocket.send_text(json.dumps(build_metrics(), default=_json_default))
+                await websocket.send_text(json.dumps(metrics, default=_json_default))
             except Exception:
                 break
-            await asyncio.sleep(0.03)  # ~33 fps
+            await asyncio.sleep(METRICS_INTERVAL_S if metrics["is_running"] else IDLE_METRICS_INTERVAL_S)
 
     sender_task = asyncio.create_task(send_metrics())
 
@@ -549,9 +682,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 break
             text = message.get("text")
             if text is not None:
-                await _handle_ws_message(text)
-    except WebSocketDisconnect:
-        pass
+                reply = await _handle_ws_message(text)
+                if reply is not None:
+                    await websocket.send_text(json.dumps(reply))
+    except (WebSocketDisconnect, RuntimeError):
+        pass  # the client went away, possibly while a reply was on its way
     finally:
         sender_task.cancel()
 
@@ -594,18 +729,40 @@ def serve_spa_fallback(fallback_path: str):
         raise HTTPException(status_code=404, detail="Not Found")
     return _html_page()
 
-def _open_dashboard_when_ready(timeout=15.0):
-    # Proxy-free opener: a system proxy must not intercept the local health check
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with opener.open(f"{DASHBOARD_URL}/api/health", timeout=1) as resp:
-                if resp.status == 200:
-                    break
-        except OSError:
-            time.sleep(0.25)
-    webbrowser.open(DASHBOARD_URL)
+EXIT_TIMEOUT_S = 6.0
+
+def _start_server():
+    """Serve in a daemon thread. Returns the thread once requests are accepted, or None if the server failed."""
+    server = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=PORT, log_level="warning", ws_max_size=WS_MAX_MESSAGE_BYTES,
+    ))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while thread.is_alive() and not server.started:
+        thread.join(0.05)
+    return thread if server.started else None
+
+def _shut_down_audio():
+    """Save the settings and stop the engine. Returns False if that takes longer than EXIT_TIMEOUT_S.
+
+    A start that hangs in an audio driver, or a model that is still loading, holds the locks this
+    needs. Neither may keep the app from exiting.
+    """
+    def clean_up():
+        with settings_lock:
+            settings_saver.flush()
+            processor.stop()
+            if _engine_name(processor) == ENGINE_NATIVE:
+                processor.shutdown()
+
+    worker = threading.Thread(target=clean_up, name="hushcore-exit", daemon=True)
+    worker.start()
+    worker.join(EXIT_TIMEOUT_S)
+    if not worker.is_alive():
+        return True
+    logger.warning("The audio engine did not stop within %.0f s; exiting without waiting for it", EXIT_TIMEOUT_S)
+    save_settings(dict(settings))
+    return False
 
 def create_tray_icon():
     import pystray
@@ -630,17 +787,18 @@ def create_tray_icon():
             if processor.running.is_set():
                 processor.stop()
             else:
-                _start_engine_locked()
+                try:
+                    _start_engine_locked()
+                except EngineUnavailableError as e:
+                    logger.error("%s", e)
 
     def get_engine_label(item):
         return "🛑 Stop Audio Engine" if processor.running.is_set() else "⚡ Start Audio Engine"
 
     def on_exit(icon, item):
         logger.info("Stopping HushCore server and exiting")
-        processor.stop()
-        if _engine_name(processor) == ENGINE_NATIVE:
-            # os._exit below skips atexit, so the engine process is shut down here.
-            processor.shutdown()
+        # os._exit below skips atexit, so the engine process is shut down here.
+        _shut_down_audio()
         icon.stop()
         os._exit(0)
 
@@ -660,15 +818,17 @@ if __name__ == "__main__":
     logger.info("HushCore backend - system tray initializer")
     logger.info("Dashboard address: %s", DASHBOARD_URL)
 
-    # Start web server in a daemon background thread
-    server_thread = threading.Thread(
-        target=lambda: uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning"),
-        daemon=True
-    )
-    server_thread.start()
+    server_thread = _start_server()
+    if server_thread is None:
+        logger.error(
+            "Could not listen on port %d. If HushCore is already running, open %s; "
+            "otherwise set HUSHCORE_PORT to a free port.", PORT, DASHBOARD_URL,
+        )
+        sys.exit(1)
 
     if os.environ.get("HUSHCORE_NO_BROWSER") != "1":
-        threading.Thread(target=_open_dashboard_when_ready, daemon=True).start()
+        # In a thread: a console browser would block until it is closed.
+        threading.Thread(target=webbrowser.open, args=(DASHBOARD_URL,), daemon=True).start()
 
     # The tray is a convenience: without pystray or a desktop the dashboard keeps working headless.
     try:
@@ -685,4 +845,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     finally:
-        processor.stop()
+        if not _shut_down_audio():
+            os._exit(0)  # a normal exit would wait for the thread that hangs

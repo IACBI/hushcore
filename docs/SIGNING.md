@@ -1,8 +1,9 @@
 # Signing and notarization
 
 Unsigned virtual-device builds only load on machines set up for development. Releases must be
-signed by the publisher on each platform. No keys or certificates belong in this repository; CI
-reads them from encrypted secrets.
+signed by the publisher on each platform. No keys or certificates belong in this repository. The
+workflows do not sign for distribution and need no secrets for it; add encrypted CI secrets if you
+automate the steps below.
 
 ## Windows: kernel driver
 

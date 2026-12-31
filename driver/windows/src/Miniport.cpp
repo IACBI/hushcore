@@ -212,8 +212,14 @@ NTSTATUS HushDataRangeIntersection(_In_ PKSDATARANGE DataRange,
 
     const ULONG size = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
     *ResultantFormatLength = size;
-    if (ResultantFormat == nullptr || OutputBufferLength < size) {
-        return STATUS_BUFFER_OVERFLOW;
+    if (OutputBufferLength == 0) {
+        return STATUS_BUFFER_OVERFLOW; // size query
+    }
+    if (OutputBufferLength < size) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (ResultantFormat == nullptr) {
+        return STATUS_INVALID_PARAMETER;
     }
 
     RtlCopyMemory(ResultantFormat, &g_FixedFormat, size);

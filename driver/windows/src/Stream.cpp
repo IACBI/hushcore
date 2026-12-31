@@ -103,7 +103,8 @@ STDMETHODIMP_(NTSTATUS) HushStream::SetState(_In_ KSSTATE NewState)
             KeAcquireSpinLock(&m_Lock, &irql);
             if (m_Running) {
                 AdvanceLocked();
-                m_BaseFrames = CurrentFramesLocked();
+                // Not a second clock sample: frames between the two would never be copied.
+                m_BaseFrames = m_ProcessedFrames;
                 m_Running = FALSE;
                 if (!m_Capture) {
                     m_Adapter->Ring.Drain();
@@ -165,7 +166,9 @@ STDMETHODIMP_(NTSTATUS) HushStream::GetPosition(_Out_ PKSAUDIO_POSITION Position
     }
     ULONGLONG offset = 0;
     if (m_BufferBytes != 0) {
-        offset = (CurrentFramesLocked() * HushFrameBytes) % m_BufferBytes;
+        // The copied frame count, not the clock: the client may touch everything behind the
+        // reported position, so it must never be ahead of the copy.
+        offset = (m_ProcessedFrames * HushFrameBytes) % m_BufferBytes;
     }
     Position->PlayOffset = offset;
     Position->WriteOffset = offset;
@@ -230,12 +233,14 @@ STDMETHODIMP_(NTSTATUS) HushStream::AllocateBufferWithNotification(_In_ ULONG No
     if (NotificationCount == 0) {
         return STATUS_INVALID_PARAMETER;
     }
-    const ULONG frames = (RequestedSize / HushFrameBytes);
-    const ULONG period = frames / NotificationCount;
+    const ULONG period = (RequestedSize / HushFrameBytes) / NotificationCount;
     if (period == 0) {
         return STATUS_INVALID_PARAMETER;
     }
-    return AllocateBuffer(RequestedSize, AudioBufferMdl, ActualSize, OffsetFromFirstPage, CacheType, period);
+    // The buffer must hold a whole number of periods, or the events drift against its wrap.
+    // ActualSize tells the client about the rounding.
+    const ULONG bytes = period * NotificationCount * HushFrameBytes;
+    return AllocateBuffer(bytes, AudioBufferMdl, ActualSize, OffsetFromFirstPage, CacheType, period);
 }
 
 STDMETHODIMP_(void) HushStream::FreeBufferWithNotification(_In_ PMDL AudioBufferMdl, _In_ ULONG BufferSize)

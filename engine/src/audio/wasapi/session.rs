@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use rtrb::Consumer;
-use windows::Win32::Media::Audio::{eCapture, eRender, IAudioCaptureClient, IAudioRenderClient, IMMDevice};
+use windows::Win32::Media::Audio::{eCapture, eRender, IMMDevice};
 
 use super::capture::{self, CaptureJob};
 use super::clients::{open_capture, open_render, InitKind, Opened, StreamMode};
-use super::devices::{resolve, Enumerator};
+use super::devices::{resolve, resolve_monitor, Enumerator};
 use super::render::{self, RenderJob};
 use crate::audio::core::ring::RingBounds;
 use crate::audio::core::{
@@ -40,8 +40,6 @@ pub struct Session {
     stopped: StoppedOnce,
     rate: u32,
     bounds: RingBounds,
-    capture_ms: f32,
-    render_ms: f32,
     capture_thread: Option<JoinHandle<()>>,
     render_thread: Option<JoinHandle<Consumer<f32>>>,
     status_thread: Option<JoinHandle<()>>,
@@ -51,15 +49,13 @@ pub struct Session {
 
 struct OpenedPair {
     capture: Opened,
-    capture_service: IAudioCaptureClient,
     render: Opened,
-    render_service: IAudioRenderClient,
 }
 
 fn open_pair(input: &IMMDevice, output: &IMMDevice, mode: StreamMode) -> Result<OpenedPair> {
-    let (capture, capture_service) = open_capture(input, mode)?;
-    let (render, render_service) = open_render(output, mode, capture.format.sample_rate)?;
-    Ok(OpenedPair { capture, capture_service, render, render_service })
+    let capture = open_capture(input, mode)?;
+    let render = open_render(output, mode, capture.format.sample_rate)?;
+    Ok(OpenedPair { capture, render })
 }
 
 impl Session {
@@ -67,8 +63,8 @@ impl Session {
     pub fn start(req: &StartRequest, controller: &Arc<Controller>, links: &SessionLinks) -> Result<Session> {
         let events = &links.events;
         let enumerator = Enumerator::new()?;
-        let input = resolve(&enumerator, eCapture, &req.input, false)?;
-        let output = resolve(&enumerator, eRender, &req.output, true)?;
+        let input = resolve(&enumerator, eCapture, &req.input)?;
+        let output = resolve(&enumerator, eRender, &req.output)?;
 
         let pair = match open_pair(&input.device, &output.device, req.mode) {
             Ok(pair) => pair,
@@ -103,7 +99,6 @@ impl Session {
         let (ready_tx, ready_rx) = channel::<Result<(), String>>();
         let capture_thread = capture::spawn(CaptureJob {
             opened: pair.capture,
-            service: pair.capture_service,
             main_out: rings.main_producer,
             monitor_out: rings.monitor_producer,
             shared: shared.clone(),
@@ -112,7 +107,6 @@ impl Session {
         })?;
         let render_thread = match render::spawn(RenderJob {
             opened: pair.render,
-            service: pair.render_service,
             consumer: rings.main_consumer,
             shared: shared.clone(),
             stop: shared.stop.clone(),
@@ -122,7 +116,7 @@ impl Session {
             ready: ready_tx,
         }) {
             Ok(thread) => thread,
-            Err(e) => {
+            Err((e, _)) => {
                 // The capture thread already holds the input endpoint; release it before failing.
                 shared.stop.store(true, Release);
                 let _ = capture_thread.join();
@@ -136,8 +130,6 @@ impl Session {
             stopped: StoppedOnce::default(),
             rate,
             bounds,
-            capture_ms,
-            render_ms,
             capture_thread: Some(capture_thread),
             render_thread: Some(render_thread),
             status_thread: None,
@@ -177,17 +169,22 @@ impl Session {
             }
         }
 
-        let _ = events.send(Event::Started {
+        let params = StatusParams { shared, links: links.clone(), rate, capture_ms, render_ms };
+        let started = Event::Started {
             sample_rate: rate,
             mode: mode_name,
             input_period_ms: capture_ms,
             output_period_ms: render_ms,
-            // One pre-filled render period plus the two device periods.
+            // An estimate before anything is measured: one capture period, one queued in the endpoint buffer
+            // (which is kept full) and one playing. `status` reports the measured queue.
             latency_ms: capture_ms + 2.0 * render_ms,
-        });
-        if !session.spawn_status() {
-            session.abort();
-            bail!("could not start the status thread");
+        };
+        match spawn_status(params, started) {
+            Ok(thread) => session.status_thread = Some(thread),
+            Err(e) => {
+                session.abort();
+                return Err(e);
+            }
         }
         Ok(session)
     }
@@ -199,15 +196,14 @@ impl Session {
             return Ok(());
         }
         let enumerator = Enumerator::new()?;
-        let endpoint = resolve(&enumerator, eRender, device, false)?;
-        let (opened, service) = open_render(&endpoint.device, StreamMode::Shared, self.rate)?;
+        let endpoint = resolve_monitor(&enumerator, device)?;
+        let opened = open_render(&endpoint.device, StreamMode::Shared, self.rate)?;
         let consumer = self.monitor_consumer.take().ok_or_else(|| anyhow!("monitor ring missing"))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = channel::<Result<(), String>>();
-        let thread = render::spawn(RenderJob {
+        let spawned = render::spawn(RenderJob {
             opened,
-            service,
             consumer,
             shared: self.shared.clone(),
             stop: stop.clone(),
@@ -215,7 +211,14 @@ impl Session {
             muted: false,
             bounds: self.bounds,
             ready: ready_tx,
-        })?;
+        });
+        let thread = match spawned {
+            Ok(thread) => thread,
+            Err((e, consumer)) => {
+                self.monitor_consumer = Some(consumer);
+                return Err(e);
+            }
+        };
 
         let failure = match ready_rx.recv_timeout(THREAD_READY_TIMEOUT) {
             Ok(Ok(())) => {
@@ -245,18 +248,6 @@ impl Session {
 
     pub fn diagnostics(&self) -> Diagnostics {
         self.shared.diagnostics()
-    }
-
-    /// Without the status thread nothing would notice a lost device, so failure aborts the start.
-    fn spawn_status(&mut self) -> bool {
-        self.status_thread = spawn_status(StatusParams {
-            shared: self.shared.clone(),
-            links: self.links.clone(),
-            rate: self.rate,
-            capture_ms: self.capture_ms,
-            render_ms: self.render_ms,
-        });
-        self.status_thread.is_some()
     }
 
     /// Stops threads and emits `stopped` once. Safe to call repeatedly.

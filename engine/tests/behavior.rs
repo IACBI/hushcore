@@ -1,6 +1,10 @@
 //! Behaviour tests for the eco noise suppressor and the full chain: tone and noise separation,
 //! silence and non-finite input, block-size independence, latency, metering and clipping.
 
+use hushcore_engine::dsp::compressor::DynamicsCompressor;
+use hushcore_engine::dsp::deesser::DeEsser;
+use hushcore_engine::dsp::gate::NoiseGate;
+use hushcore_engine::dsp::limiter::Limiter;
 use hushcore_engine::dsp::ns::{NoiseSuppressor, LATENCY_SAMPLES};
 use hushcore_engine::{Chain, Settings};
 use realfft::RealFftPlanner;
@@ -296,4 +300,218 @@ fn gate_metric_follows_threshold() {
     let loud = sine(480, 300.0, 0.3, 48_000.0);
     chain.process(&loud, &mut y);
     assert!(chain.metrics().gate_open);
+}
+
+/// Residual level relative to the `freq` tone, in dB, over `x`: what is left once the tone is fitted
+/// and removed. The ratio does not depend on make-up gain or compression.
+fn noise_to_tone_db(x: &[f32], freq: f64, sr: f64) -> f64 {
+    let w = 2.0 * PI * freq / sr;
+    let (mut c, mut s) = (0.0f64, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        c += f64::from(v) * (w * i as f64).cos();
+        s += f64::from(v) * (w * i as f64).sin();
+    }
+    let (c, s) = (2.0 * c / x.len() as f64, 2.0 * s / x.len() as f64);
+    let residual: Vec<f32> = x
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (f64::from(v) - c * (w * i as f64).cos() - s * (w * i as f64).sin()) as f32)
+        .collect();
+    20.0 * (rms(&residual) / ((c * c + s * s) / 2.0).sqrt()).log10()
+}
+
+#[test]
+fn noise_is_still_suppressed_during_phrases_when_the_gate_closes_between_them() {
+    // Room noise at -55 dBFS under 1 s phrases with 1 s pauses. The gate (-45 dB) closes in every pause,
+    // and that must not teach the suppressor that the room is silent.
+    let sr = 48_000.0;
+    let n = (12.0 * sr) as usize;
+    let mut rng = Rng(0x5EED_0055);
+    let mut x = white_noise(&mut rng, n, 10f64.powf(-55.0 / 20.0));
+    let tone = sine(n, 440.0, 0.1, sr);
+    let second = sr as usize;
+    for (i, (v, t)) in x.iter_mut().zip(&tone).enumerate() {
+        if (i / second) % 2 == 1 {
+            *v += t;
+        }
+    }
+    let mut chain = Chain::new(48_000);
+    chain.apply(&Settings::default());
+    let mut y = vec![0.0f32; n];
+    let mut closed = 0;
+    for (xi, yi) in x.chunks(480).zip(y.chunks_mut(480)) {
+        chain.process(xi, yi);
+        closed += usize::from(!chain.metrics().gate_open);
+    }
+    assert!(closed > 400, "the gate never closed in the pauses ({closed} blocks), so this proves nothing");
+
+    for phrase in [5usize, 7, 9, 11] {
+        // 0.4 s into the phrase, so the gate and the compressor have settled. 0.5 s is 220 whole cycles.
+        let from = phrase * second + 19_200;
+        let input = noise_to_tone_db(&x[from..from + 24_000], 440.0, sr);
+        let output = noise_to_tone_db(&y[from..from + 24_000], 440.0, sr);
+        eprintln!("phrase at {phrase} s: noise reduced by {:.1} dB", input - output);
+        assert!(input - output >= 6.0, "phrase at {phrase} s: noise reduced by only {:.1} dB", input - output);
+    }
+}
+
+#[test]
+fn every_stage_is_stable_at_low_sample_rates() {
+    // Bluetooth hands-free microphones run at 8 kHz, where the fixed filter frequencies pass Nyquist.
+    for sr in [8_000u32, 11_025, 12_000] {
+        let mut chain = Chain::new(sr);
+        chain.apply(&Settings {
+            gate_enabled: false,
+            ns_mode: "off".into(),
+            eq_low_gain_db: 12.0,
+            eq_mid_gain_db: -12.0,
+            eq_high_gain_db: 12.0,
+            compressor_enabled: false,
+            deesser_enabled: true,
+            deesser_threshold_db: -60.0,
+            deesser_amount: 1.0,
+            exciter_enabled: true,
+            exciter_frequency: 8000.0,
+            exciter_amount: 1.0,
+            exciter_mix: 0.5,
+            ..Settings::default()
+        });
+        let block = sr as usize / 100;
+        let mut x = vec![0.0f32; 2 * sr as usize];
+        x[0] = 1.0;
+        x.extend(sine(sr as usize, 200.0, 0.1, f64::from(sr)));
+        let mut y = vec![0.0f32; x.len()];
+        for (xi, yi) in x.chunks(block).zip(y.chunks_mut(block)) {
+            chain.process(xi, yi);
+        }
+        assert!(y.iter().all(|v| v.is_finite()));
+        let (silence, tone) = y[sr as usize..].split_at(sr as usize);
+        let tail = silence.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(tail < 1e-6, "{sr} Hz: still ringing at {tail:e} one second after an impulse");
+        // The chain replaces non-finite samples with silence, so a stage that blew up shows only here.
+        let level = rms(&tone[tone.len() / 2..]);
+        assert!(level > 0.03, "{sr} Hz: the voice is lost after an impulse, level {level:e}");
+    }
+}
+
+#[test]
+fn deesser_still_works_at_low_sample_rates() {
+    for sr in [8_000.0, 11_025.0, 12_000.0] {
+        let mut rng = Rng(8);
+        let mut deesser = DeEsser::new(sr);
+        deesser.configure(-40.0, 1.0);
+        let x = white_noise(&mut rng, 2 * sr as usize, 0.3);
+        let mut y = x.clone();
+        for b in y.chunks_mut(sr as usize / 100) {
+            deesser.process(b);
+        }
+        assert!(y.iter().all(|v| v.is_finite()), "{sr} Hz: non-finite output");
+        let (rms_in, rms_out) = (rms(&x[sr as usize..]), rms(&y[sr as usize..]));
+        assert!(rms_out < 0.95 * rms_in, "{sr} Hz: loud sibilance passed at {:.3}", rms_out / rms_in);
+    }
+}
+
+#[test]
+fn a_closed_gate_is_exactly_silent() {
+    let mut gate = NoiseGate::new(48_000.0);
+    let mut loud = sine(4800, 300.0, 0.3, 48_000.0);
+    gate.process(&mut loud, -45.0, 150.0);
+    let mut last = vec![0.0f32; 480];
+    for _ in 0..300 {
+        last.fill(1e-3);
+        gate.process(&mut last, -45.0, 150.0);
+    }
+    assert!(last.iter().all(|&v| v == 0.0), "closed gate still passes {:e}", last[0]);
+}
+
+/// Largest change from one sample to the next.
+fn largest_step(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn gains_move_smoothly_across_block_edges() {
+    // A constant signal shows the gain itself: a gain that jumps at a block edge is a step in the output.
+    let sr = 48_000.0;
+    for block in [48usize, 144, 480] {
+        let mut gate = NoiseGate::new(sr);
+        let mut gated = Vec::new();
+        for i in 0..60 * 480 / block {
+            let level = if i * block < 10 * 480 { 0.5 } else { 0.0 };
+            gate.update(&vec![level; block], -45.0, 10.0);
+            let mut ones = vec![1.0f32; block];
+            gate.apply(&mut ones);
+            gated.extend(ones);
+        }
+        assert_eq!(gated.last(), Some(&0.0));
+        let step = largest_step(&gated);
+        // The steepest slope wanted is the 2 ms attack: 96 samples from shut to open.
+        assert!(step < 1.0 / 96.0, "gate, block {block}: step {step}");
+
+        let mut comp = DynamicsCompressor::new(sr);
+        comp.configure(-40.0, 20.0, 1.0, 10.0);
+        let mut squeezed = vec![0.5f32; 20 * 480];
+        for b in squeezed.chunks_mut(block) {
+            comp.process(b);
+        }
+        assert!(squeezed.last().is_some_and(|&v| v < 0.05));
+        let step = largest_step(&squeezed);
+        assert!(step < 0.02, "compressor, block {block}: step {step}");
+
+        let mut limiter = Limiter::new(sr, 100.0);
+        limiter.process(&mut vec![4.0f32; block], 0.9);
+        let mut recovering = vec![0.5f32; 20 * 480];
+        for b in recovering.chunks_mut(block) {
+            limiter.process(b, 0.9);
+        }
+        let step = largest_step(&recovering);
+        assert!(step < 0.001, "limiter, block {block}: step {step}");
+    }
+}
+
+#[test]
+fn limiter_never_passes_its_ceiling() {
+    let mut rng = Rng(21);
+    for block in [1usize, 48, 480] {
+        let mut limiter = Limiter::new(48_000.0, 100.0);
+        // Loudness changes every 7 ms, so peaks fall anywhere inside a block.
+        let mut x = white_noise(&mut rng, 48_000, 1.0);
+        for (i, v) in x.iter_mut().enumerate() {
+            *v *= [0.1, 3.0, 0.5, 8.0][i / 336 % 4];
+        }
+        for b in x.chunks_mut(block) {
+            limiter.process(b, 0.891);
+        }
+        let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= 0.891 + 1e-6, "block {block}: peak {peak}");
+    }
+}
+
+#[test]
+fn moving_a_gain_or_switching_a_stage_does_not_click() {
+    let mut settings = Settings {
+        gate_enabled: false,
+        ns_mode: "off".into(),
+        eq_enabled: false,
+        compressor_enabled: true,
+        compressor_threshold_db: -40.0,
+        output_gain: 1.0,
+        ..Settings::default()
+    };
+    let mut chain = Chain::new(48_000);
+    let mut out = Vec::new();
+    for i in 0..200 {
+        match i {
+            100 => settings.output_gain = 0.2,
+            130 => settings.input_gain = 0.5,
+            160 => settings.compressor_enabled = false,
+            _ => {}
+        }
+        chain.apply(&settings);
+        let mut y = vec![0.0f32; 480];
+        chain.process(&[0.3; 480], &mut y);
+        out.extend(y);
+    }
+    let step = largest_step(&out[50 * 480..]);
+    assert!(step < 0.002, "step {step}");
 }

@@ -17,6 +17,9 @@ NTSTATUS HushRing::Initialize()
     KeInitializeSpinLock(&m_Lock);
     m_WriteFrame = 0;
     m_ReadFrame = 0;
+    m_DrainFrame = 0;
+    m_LagFrames = HushMinLagFrames;
+    m_Priming = TRUE;
     m_OverrunCount = 0;
     m_UnderrunCount = 0;
 
@@ -83,6 +86,18 @@ VOID HushRing::Read(_Out_writes_bytes_(Frames * HushFrameBytes) UCHAR* Destinati
 
     // The reader never passes the writer: anything not yet written is silence.
     const ULONGLONG available = m_WriteFrame - m_ReadFrame;
+
+    // Without this, a capture stream that starts before the render stream would follow the
+    // writer with no lag, and every late timer tick would be audible.
+    if (m_Priming) {
+        if (available < m_LagFrames) {
+            KeReleaseSpinLock(&m_Lock, irql);
+            RtlZeroMemory(Destination, static_cast<SIZE_T>(Frames) * HushFrameBytes);
+            return;
+        }
+        m_Priming = FALSE;
+    }
+
     const ULONG count = (available >= Frames) ? Frames : static_cast<ULONG>(available);
 
     const ULONG index = static_cast<ULONG>(m_ReadFrame & RingMask);
@@ -99,6 +114,7 @@ VOID HushRing::Read(_Out_writes_bytes_(Frames * HushFrameBytes) UCHAR* Destinati
         if (count > 0) {
             m_UnderrunCount++;
         }
+        m_Priming = TRUE;
     }
 
     KeReleaseSpinLock(&m_Lock, irql);
@@ -109,6 +125,8 @@ VOID HushRing::Drain()
     KIRQL irql;
     KeAcquireSpinLock(&m_Lock, &irql);
     m_ReadFrame = m_WriteFrame;
+    m_DrainFrame = m_WriteFrame;
+    m_Priming = TRUE;
     KeReleaseSpinLock(&m_Lock, irql);
 }
 
@@ -119,7 +137,10 @@ VOID HushRing::PositionReader(_In_ ULONG LagFrames)
     if (LagFrames > HushRingFrames / 2) {
         LagFrames = HushRingFrames / 2;
     }
-    m_ReadFrame = (m_WriteFrame >= LagFrames) ? (m_WriteFrame - LagFrames) : m_WriteFrame;
+    m_LagFrames = LagFrames;
+    m_Priming = TRUE;
+    // Frames before the drain point belong to a render run that already ended.
+    m_ReadFrame = (m_WriteFrame - m_DrainFrame >= LagFrames) ? (m_WriteFrame - LagFrames) : m_DrainFrame;
     KeReleaseSpinLock(&m_Lock, irql);
 }
 

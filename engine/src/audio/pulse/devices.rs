@@ -1,13 +1,34 @@
 //! Device selection over the server's sink and source lists. Pure logic: no server is needed to test it.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 
 use super::connection::Node;
-use crate::audio::core::names::{default_input_index, default_output_index, is_hushcore_microphone, match_device, strip_host_suffix};
+use super::modules::{MIC_PULSE_NAME, SINK_PULSE_NAME};
+use crate::audio::core::names::{
+    is_hushcore_microphone, is_hushcore_sink, match_device, strip_host_suffix, NO_MONITOR_OUTPUT,
+};
 use crate::audio::core::DeviceSummary;
 
 /// Minimum period the engine uses on this backend (see `streams::CAPTURE_PERIOD_MS`).
 pub const MIN_PERIOD_MS: f32 = 5.0;
+
+/// HushCore's virtual sink, by pulse name or by the description a persistent config gave it.
+pub fn is_sink_node(node: &Node) -> bool {
+    !node.is_monitor && (node.pulse_name == SINK_PULSE_NAME || is_hushcore_sink(&node.description))
+}
+
+/// HushCore's virtual microphone.
+pub fn is_microphone_node(node: &Node) -> bool {
+    !node.is_monitor && (node.pulse_name == MIC_PULSE_NAME || is_hushcore_microphone(&node.description))
+}
+
+/// Sources that carry the engine's own output: the virtual microphone and the monitor of the sink it is fed
+/// from ("Monitor of HushCore Sink"). Capturing either is a feedback loop.
+fn is_own_output(node: &Node) -> bool {
+    is_microphone_node(node)
+        || node.is_monitor
+            && (node.pulse_name.strip_suffix(".monitor") == Some(SINK_PULSE_NAME) || is_hushcore_sink(&node.description))
+}
 
 /// Inputs as the UI lists them: non-monitor sources, by description.
 pub fn input_summaries(sources: &[Node]) -> Vec<DeviceSummary> {
@@ -36,47 +57,66 @@ pub fn resolve_output<'a>(sinks: &'a [Node], requested: &str, prefer_virtual: bo
     let descriptions: Vec<String> = sinks.iter().map(|n| n.description.clone()).collect();
     if wanted.is_empty() {
         let default_index = sinks.iter().position(|n| n.is_default);
-        let index = if prefer_virtual { default_output_index(&descriptions, default_index) } else { default_index };
+        let virtual_index = if prefer_virtual { sinks.iter().position(is_sink_node) } else { None };
+        let index = virtual_index.or(default_index);
         return index.map(|i| &sinks[i]).ok_or_else(|| anyhow!("no default output device"));
     }
     if let Some(node) = sinks.iter().find(|n| n.pulse_name == wanted) {
         return Ok(node);
     }
-    match_device(wanted, &descriptions)
+    match_device(requested, &descriptions)
         .map(|i| &sinks[i])
         .ok_or_else(|| anyhow!("no output device matches \"{wanted}\""))
+}
+
+/// Picks the monitor's output: the named sink, or the server default when the request is empty. Never
+/// HushCore's sink, because other apps would then receive the processed voice twice.
+pub fn resolve_monitor<'a>(sinks: &'a [Node], requested: &str) -> Result<&'a Node> {
+    if strip_host_suffix(requested).is_empty() && !sinks.iter().any(|n| n.is_default) {
+        bail!(NO_MONITOR_OUTPUT);
+    }
+    let node = resolve_output(sinks, requested, false)?;
+    if is_sink_node(node) {
+        bail!(NO_MONITOR_OUTPUT);
+    }
+    Ok(node)
 }
 
 /// Picks the input for `requested`. An empty request means the server default source, unless that is
 /// HushCore's microphone (a feedback loop), then the first other real source. Monitor sources are never
 /// chosen by an empty request unless the user made one the default. A non-empty request matches the
 /// exact pulse name, then the UI name among real sources, then an exact monitor name or description.
+/// The engine's own output is refused either way (see `is_own_output`).
 pub fn resolve_input<'a>(sources: &'a [Node], requested: &str) -> Result<&'a Node> {
     let wanted = strip_host_suffix(requested);
     if wanted.is_empty() {
-        if let Some(node) = sources.iter().find(|n| n.is_default && n.is_monitor && !is_hushcore_microphone(&n.description)) {
-            return Ok(node);
-        }
-        let real: Vec<&Node> = sources.iter().filter(|n| !n.is_monitor).collect();
-        let descriptions: Vec<String> = real.iter().map(|n| n.description.clone()).collect();
-        let default_index = real.iter().position(|n| n.is_default);
-        return default_input_index(&descriptions, default_index)
-            .map(|i| real[i])
-            .ok_or_else(|| anyhow!("no usable input device (HushCore Microphone is never captured by default)"));
+        let mut usable = sources.iter().filter(|n| !is_own_output(n));
+        return usable
+            .clone()
+            .find(|n| n.is_default)
+            .or_else(|| usable.find(|n| !n.is_monitor))
+            .ok_or_else(|| anyhow!("no usable input device (HushCore Microphone is never captured)"));
     }
+    let node = find_input(sources, requested, wanted).ok_or_else(|| anyhow!("no input device matches \"{wanted}\""))?;
+    if is_own_output(node) {
+        bail!("\"{}\" is HushCore's own output; choose a physical microphone", node.description);
+    }
+    Ok(node)
+}
+
+fn find_input<'a>(sources: &'a [Node], requested: &str, wanted: &str) -> Option<&'a Node> {
     if let Some(node) = sources.iter().find(|n| n.pulse_name == wanted) {
-        return Ok(node);
+        return Some(node);
     }
     let real: Vec<&Node> = sources.iter().filter(|n| !n.is_monitor).collect();
     let descriptions: Vec<String> = real.iter().map(|n| n.description.clone()).collect();
-    if let Some(i) = match_device(wanted, &descriptions) {
-        return Ok(real[i]);
+    if let Some(i) = match_device(requested, &descriptions) {
+        return Some(real[i]);
     }
     sources
         .iter()
         .filter(|n| n.is_monitor)
         .find(|n| n.pulse_name.eq_ignore_ascii_case(wanted) || n.description.eq_ignore_ascii_case(wanted))
-        .ok_or_else(|| anyhow!("no input device matches \"{wanted}\""))
 }
 
 #[cfg(test)]
@@ -132,6 +172,42 @@ mod tests {
         assert_eq!(resolve_input(&sources, "fake.monitor").unwrap().pulse_name, "fake.monitor");
         assert_eq!(resolve_input(&sources, "monitor of fake").unwrap().pulse_name, "fake.monitor");
         assert!(resolve_input(&sources, "fake").is_err());
+    }
+
+    #[test]
+    fn monitor_never_plays_into_the_hushcore_sink() {
+        let mut sinks = [node("alsa", "Speakers", true, false), node("hushcore_sink", "HushCore Sink", false, false)];
+        assert_eq!(resolve_monitor(&sinks, "").unwrap().pulse_name, "alsa");
+        assert_eq!(resolve_monitor(&sinks, "speakers").unwrap().pulse_name, "alsa");
+        for own in ["hushcore_sink", "HushCore Sink [Linux PulseAudio]"] {
+            assert_eq!(resolve_monitor(&sinks, own).unwrap_err().to_string(), NO_MONITOR_OUTPUT);
+        }
+        sinks[0].is_default = false;
+        assert_eq!(resolve_monitor(&sinks, "").unwrap_err().to_string(), NO_MONITOR_OUTPUT);
+        sinks[1].is_default = true;
+        assert_eq!(resolve_monitor(&sinks, "").unwrap_err().to_string(), NO_MONITOR_OUTPUT);
+    }
+
+    #[test]
+    fn the_engine_never_captures_its_own_output() {
+        let sources = [
+            node("mic", "USB Mic", false, false),
+            node("hushcore_sink.monitor", "Monitor of HushCore Sink", true, true),
+            node("hushcore_mic", "HushCore Microphone", false, false),
+        ];
+        // By default, even when the server's default source is the sink's monitor.
+        assert_eq!(resolve_input(&sources, "").unwrap().pulse_name, "mic");
+        for own in [
+            "hushcore_mic",
+            "HushCore Microphone",
+            "hushcore microphone [Linux PulseAudio]",
+            "hushcore_sink.monitor",
+            "Monitor of HushCore Sink",
+        ] {
+            let error = resolve_input(&sources, own).expect_err(own).to_string();
+            assert!(error.contains("own output"), "{own}: {error}");
+        }
+        assert!(resolve_input(&sources[1..], "").is_err());
     }
 
     #[test]

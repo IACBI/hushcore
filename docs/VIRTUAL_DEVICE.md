@@ -31,6 +31,10 @@ from the extracted folder:
 | Linux, engine | `hushcore-engine-<tag>-linux-x64.zip` | copy `hushcore-engine` into `backend/bin` |
 | Linux, virtual microphone | `hushcore-virtual-mic-<tag>-linux.zip` | `scripts/linux/install-virtual-mic.sh` |
 
+The driver archive contains the public test certificate, `dist\driver\windows\hushcore-test.cer`. Windows
+rejects the package until that certificate is trusted on the machine; do this on a test machine only. The
+steps are in [driver/windows/README.md](../driver/windows/README.md).
+
 The release archives are not signed for public distribution yet; see
 [SIGNING.md](SIGNING.md#current-release-state) for the state of each one.
 
@@ -45,7 +49,7 @@ platform.
 
 ## Behaviour
 
-- **Default routing.** With the output left on *Auto*, the engine plays into HushCore Sink when it
+- **Default routing.** With **Send voice to** left on *Automatic*, the engine plays into HushCore Sink when it
   exists. With the input on the system default, it never captures HushCore Microphone (that would
   feed its own output back).
 - **Latency.** The virtual device adds one or two of its own periods (Windows: the WASAPI engine
@@ -55,7 +59,7 @@ platform.
   negotiates.
 - **Device loss.** If the physical microphone or the sink disappears (unplug, rate change, sleep,
   audio service restart), the engine reports `reconnecting` and reopens the devices with backoff
-  (250 ms up to 2 s) until they come back or you stop it. The dashboard shows RECONNECTING.
+  (250 ms up to 2 s) until they come back or you stop it. The dashboard shows *Reconnecting to the audio device...*
 - **Clock drift.** The physical microphone and HushCore Sink run on different clocks. The engine
   corrects drift one sample at a time and, if the clocks drift apart, grows its safety margin by
   half a capture packet per glitch (at most two glitches per session). Same-clock setups keep the
@@ -63,9 +67,10 @@ platform.
 
 ## Known limitations
 
-- **Linux:** `pa_simple_read` does not return when its source is removed, so the engine detects the
-  loss with a watchdog (stall plus a presence check every 250 ms) and reconnects. The blocked
-  capture thread is abandoned after 1 s and holds one server connection until the server closes it.
+- **Linux:** `pa_simple_read` does not return when its source is removed, nor `pa_simple_write` when its
+  sink stops draining, so the engine detects the loss with a watchdog (stalled capture or playback, plus a
+  presence check every 250 ms) and reconnects. A blocked thread is abandoned after 1 s and holds one
+  server connection until the server closes it.
 - **Windows:** one render stream (the engine) and one capture stream at a time per endpoint in
   this version; a second app opening HushCore Microphone shares it through the Windows audio
   engine in shared mode, which is how apps normally open microphones.
@@ -78,7 +83,7 @@ platform.
 | HushCore Microphone missing (Windows) | Device Manager → *Sound, video and game controllers* → *HushCore Virtual Audio*; driver signing (test-signed builds need test signing on and `-AllowTestSigned`) |
 | HushCore Microphone missing (macOS) | `ls /Library/Audio/Plug-Ins/HAL`; `log stream --predicate 'process == "coreaudiod"'` |
 | HushCore Microphone missing (Linux) | `pactl list short sources`, `pw-cli ls Node`; rerun the install script |
-| Apps hear silence | Is HushCore running and is the output *Auto* or *HushCore Sink*? The input meter must move |
+| Apps hear silence | Is HushCore running and is **Send voice to** set to *Automatic* or *HushCore Sink*? The input meter must move |
 | Apps hear robotic or clicking audio | `hushcore-engine selftest 30`: `xruns` should be 0 after the first second |
 | macOS: input meter flat | Microphone permission for the terminal or app that started HushCore |
 | Flatpak apps (Linux) | they see HushCore Microphone through the PulseAudio/PipeWire portal like any source |

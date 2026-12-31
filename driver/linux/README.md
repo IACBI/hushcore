@@ -10,7 +10,7 @@ PulseAudio protocol, which both PipeWire (through `pipewire-pulse`) and PulseAud
 | --- | --- | --- |
 | PipeWire config (preferred) | loopback module: `hushcore_sink` (sink) feeds `hushcore_mic` (source) | `pipewire/90-hushcore-virtual-mic.conf` |
 | PulseAudio config | `module-null-sink` + `module-remap-source` (`master=hushcore_sink.monitor`) | `pulseaudio/hushcore-virtual-mic.pa` |
-| On demand | the engine loads the same pair itself when started with an empty output and no pair exists; it unloads only those modules when it exits | `engine/src/audio/pulse/modules.rs` |
+| On demand | the engine loads the same pair, or the half that is missing, when started with an empty output; it unloads only those modules when it exits | `engine/src/audio/pulse/modules.rs` |
 
 The engine detects an existing pair by name and reuses it, so a persistent config and an on-demand
 pair are never duplicated. `virtual-device` reports `provider`: `pipewire`, `pulseaudio`,
@@ -89,6 +89,6 @@ Not verified:
 - Flatpak and Snap sandboxing
 - the monitor stream (`set_monitor`) is implemented but not exercised by the harness
 
-Known limitation: the capture thread blocks inside `pa_simple_read`, which the library does not
-interrupt. When the input is lost, the watchdog reports it and teardown leaves that one thread
+Known limitation: the audio threads block inside `pa_simple_read` and `pa_simple_write`, which the library
+does not interrupt. When a device is lost, the watchdog reports it and teardown leaves a blocked thread
 behind after a one-second wait; it holds one connection until the server closes it.

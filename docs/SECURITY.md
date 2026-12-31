@@ -8,19 +8,20 @@ the results of the review done for the cross-platform release.
 
 | Boundary | Privilege | Exposure | Controls |
 | --- | --- | --- | --- |
-| Windows driver `HushCoreAudio.sys` | kernel | KS property and pin requests from user mode (through PortCls) | no custom IOCTLs or device interfaces; one fixed format, validated on a local copy; PortCls-managed MDLs only; buffer size capped at 4 MiB; non-paged ring behind one spin lock with a single lock order; timers deleted (waiting for callbacks) before buffers are freed; `PnpLockdown=1`; `/kernel`, SDL checks, warnings as errors |
+| Windows driver `HushCoreAudio.sys` | kernel | KS property and pin requests from user mode (through PortCls) | no custom IOCTLs or device interfaces; one fixed format, validated on a local copy; cyclic buffers come from `MmAllocatePagesForMdl`, never from caller memory; buffer size capped at 4 MiB; non-paged ring behind one spin lock with a single lock order; timers deleted (waiting for callbacks) before buffers are freed; `PnpLockdown=1`; `/kernel`, SDL checks, warnings as errors |
 | macOS plug-in `HushCoreAudio.driver` | runs inside `coreaudiod` (sandboxed) | property get/set from any Core Audio client | every size checked before reading or writing; `QueryInterface` answers only the driver and `IUnknown` interfaces; lock-free, allocation-free IO path; clock state double-buffered so the IO thread never waits |
 | Linux virtual device | user session | none beyond the PipeWire/PulseAudio server | plain modules (loopback, null-sink, remap-source); no code runs in the server |
 | `hushcore-engine` | user | JSON lines on stdin from its parent only | command lines capped at 64 KiB; no panics reachable from protocol input; settings NaN-guarded and clamped; spawned with an argument list, no shell |
-| Backend (FastAPI) | user | `127.0.0.1` only | per-run random API key compared in constant time (HTTP and WebSocket); Host and Origin checks; CSP with a per-response nonce, `nosniff`, same-origin resource policy, no referrer; at most 4 unauthenticated WebSockets; preset names restricted; atomic file writes |
-| VST3 plug-ins | user, in the backend process | native code chosen by the user | only an absolute path to an existing `.vst3` file (bundle directory on macOS); resolved path logged; failing plug-ins are bypassed |
-| Install scripts | administrator / root | run once by the user | Windows: SHA256 manifest from the build checked before `pnputil`, catalog signature checked, test-signed packages need `-AllowTestSigned`; macOS: refuses writable or foreign-owned bundles, copies into a root-owned staging folder, `codesign --verify --deep --strict` before the bundle goes live; uninstallers are idempotent and locale-independent |
+| Backend (FastAPI) | user | `127.0.0.1` only | per-run random API key compared in constant time (HTTP and WebSocket); Host and Origin checks on every request, no CORS; CSP that allows only the app's own files plus one nonce for the key script, `nosniff`, same-origin resource policy, no referrer; at most 4 unauthenticated WebSockets; WebSocket messages capped at 64 KiB; preset names restricted; atomic file writes |
+| VST3 plug-ins | user, in the backend process | native code chosen by the user | only an absolute path to an existing `.vst3` file or bundle directory; resolved path logged; failing plug-ins are bypassed |
+| Install scripts | administrator / root | run once by the user | Windows: SHA256 manifest from the build checked before `pnputil`, catalog signature checked, test-signed packages need `-AllowTestSigned`; macOS: refuses writable or foreign-owned bundles, copies into a root-owned staging folder and checks that copy for symbolic links, `codesign --verify --deep --strict` before the bundle goes live; uninstallers are idempotent and locale-independent |
 
-HushCore sends no audio or telemetry anywhere. The one outbound connection the dashboard makes is to
-Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`, allowed by the CSP and requested by the
-browser when the page loads). The backend itself only contacts `127.0.0.1`. No credential, key or
-certificate is stored in the repository; release signing (see [SIGNING.md](SIGNING.md)) reads them from
-CI secrets.
+HushCore sends no audio or telemetry anywhere. The dashboard loads nothing from other hosts: its font is
+part of the build, and the CSP blocks third-party requests. The backend itself only contacts `127.0.0.1`.
+Installing is different: the launcher downloads packages from PyPI, npm and crates.io, and the optional
+HQ AI components from PyTorch's package index. No credential, key or certificate is stored in the
+repository, and the workflows use none: the driver's test certificate is created on the CI runner and
+discarded with it.
 
 ## Review results
 
@@ -44,6 +45,25 @@ critical or high issues were found. The medium and low findings below were all f
 A correctness review of the engine also found two reliability issues with security-like impact
 (availability), both fixed: a monitor failure could hide a simultaneous main-stream failure (the
 failure flag is now a bit set), and a macOS processor overload disabled monitoring.
+
+A second review covered the whole repository before the next release. It was done independently by
+several reviewers, and each finding was traced in the code before it was fixed. The security-relevant ones:
+
+| Severity | Area | Finding | Fix |
+| --- | --- | --- | --- |
+| Medium | dependencies | `serde_json` 1.0.154 has published advisories; two locked crates were yanked | updated; CI audits npm, cargo and pip packages |
+| Medium | backend | a damaged preset file was treated as empty and overwritten on the next save | saving and deleting are refused until the file can be read |
+| Low | backend | CORS and Origin rules still allowed a development server on port 3000 | removed |
+| Low | dashboard | fonts loaded from Google, `unsafe-inline` styles in the CSP | font bundled, CSP limited to `'self'` |
+| Low | CI | actions referenced by movable tags | pinned to commits |
+| Low | macOS install | the source could change between the check and the copy | the root-owned copy is checked again |
+| Low | macOS plug-in | a read overlapping a write could return mixed samples | per-frame atomic ring that detects the overlap |
+
+## Known open item
+
+Pillow has an advisory without a fixed release (CVE-2026-137940, `ImageMath`). HushCore uses Pillow only to
+draw its tray icon and opens no image files, so the affected code is not reached. CI ignores this one
+identifier until a fix is published.
 
 ## Not yet verified
 

@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, WaitForSingleObject, AVRT_PRIORITY_CRITICAL, THREAD_PRIORITY_TIME_CRITICAL,
 };
 
-use super::format::StreamFormat;
+use super::format::{channel_mask, StreamFormat};
 
 /// Balances one successful `CoInitializeEx(MTA)` on the current thread.
 pub struct ComInit;
@@ -69,6 +69,40 @@ pub enum Wait {
     Failed,
 }
 
+/// How long one wait for a stream event lasts.
+pub const EVENT_WAIT_MS: u32 = 100;
+
+/// Counts event timeouts in a row, to notice a stream whose driver stopped signalling without an error.
+#[derive(Default)]
+pub struct EventStall {
+    timeouts: u32,
+    signalled: bool,
+}
+
+impl EventStall {
+    const LIMIT: u32 = 1000 / EVENT_WAIT_MS;
+    /// A Bluetooth headset may need seconds to switch profiles before its first event.
+    const FIRST_EVENT_LIMIT: u32 = 5000 / EVENT_WAIT_MS;
+
+    pub fn signalled(&mut self) {
+        self.signalled = true;
+        self.timeouts = 0;
+    }
+
+    /// Records a timeout; true when the stream counts as dead.
+    pub fn timed_out(&mut self) -> bool {
+        self.timeouts += 1;
+        self.timeouts >= if self.signalled { Self::LIMIT } else { Self::FIRST_EVENT_LIMIT }
+    }
+}
+
+/// Whether a started client still answers. An invalidated device stops signalling its event, so after a
+/// timeout only a query tells that it is gone.
+pub fn is_alive(client: &IAudioClient) -> bool {
+    // SAFETY: plain query on an initialised client.
+    unsafe { client.GetCurrentPadding() }.is_ok()
+}
+
 /// Auto-reset event handed to IAudioClient::SetEventHandle.
 pub struct AutoEvent(HANDLE);
 
@@ -115,6 +149,11 @@ impl OwnedFormat {
 
     pub fn as_ptr(&self) -> *const WAVEFORMATEX {
         self.0
+    }
+
+    pub fn channel_mask(&self) -> u32 {
+        // SAFETY: the pointer is valid for as long as `self` lives.
+        unsafe { channel_mask(self.0) }
     }
 
     pub fn stream_format(&self) -> Result<StreamFormat> {
@@ -174,5 +213,29 @@ pub unsafe fn buffer_slice<'a>(ptr: *mut u8, bytes: usize) -> Option<&'a mut [u8
         None
     } else {
         Some(std::slice::from_raw_parts_mut(ptr, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_stream_is_dead_after_one_second_of_timeouts() {
+        let mut stall = EventStall::default();
+        stall.signalled();
+        assert_eq!((1..20).find(|_| stall.timed_out()), Some(10));
+        // One event in between starts the count again.
+        let mut stall = EventStall::default();
+        for _ in 0..50 {
+            stall.signalled();
+            assert!((0..9).all(|_| !stall.timed_out()));
+        }
+    }
+
+    #[test]
+    fn the_first_event_may_take_five_seconds() {
+        let mut stall = EventStall::default();
+        assert_eq!((1..100).find(|_| stall.timed_out()), Some(50));
     }
 }

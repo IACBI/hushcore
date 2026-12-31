@@ -11,9 +11,11 @@
           signature refuses the install before pnputil runs. A test-signed or untrusted
           catalog is refused unless -AllowTestSigned is given.
       2. Warns, without changing anything, when test signing is off.
-      3. pnputil /add-driver <inf> /install.
+      3. pnputil /add-driver <inf>: stages the package. Windows checks every file against the
+         signed catalog here and refuses a package whose files do not match it.
       4. Creates the device ROOT\HushCoreVirtualAudio through SetupAPI if no such device
          exists, otherwise updates the driver on the existing device. Never creates a second one.
+         A device that this run created is removed again when its driver cannot be bound.
       5. Waits for the endpoints "HushCore Sink" and "HushCore Microphone" to appear.
 
     This script does not change boot or security settings. Test signing is enabled by the
@@ -118,19 +120,24 @@ function Get-CatalogTrust {
 }
 
 function Get-TestSigningState {
-    # Read-only query. Returns $true, $false, or $null when the value cannot be parsed
-    # (bcdedit labels are localized on some Windows languages).
-    $lines = & bcdedit.exe /enum '{current}' 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    # Options that the running kernel was started with, so this is the state in effect now. bcdedit
+    # would show the next boot, in localized text. Returns $null when the value cannot be read.
+    $control = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' `
+        -Name SystemStartOptions -ErrorAction SilentlyContinue
+    if ($null -eq $control) {
         return $null
     }
-    foreach ($line in $lines) {
-        $match = [regex]::Match([string]$line, '^\s*testsigning\s+(\S+)\s*$', 'IgnoreCase')
-        if ($match.Success) {
-            return ($match.Groups[1].Value -ieq 'Yes')
-        }
-    }
-    return $null
+    return (([string]$control.SystemStartOptions -split '\s+') -contains 'TESTSIGNING')
+}
+
+# Runs pnputil, shows its output, and returns the exit code. Windows PowerShell 5.1 turns redirected
+# stderr lines into terminating errors under 'Stop', which would skip the exit code checks.
+function Invoke-PnpUtil {
+    param([string[]]$Arguments)
+
+    $ErrorActionPreference = 'Continue'
+    & pnputil.exe @Arguments 2>&1 | ForEach-Object { Write-Host "  $_" }
+    return $LASTEXITCODE
 }
 
 function Get-HushDevices {
@@ -166,6 +173,7 @@ namespace HushCore.Install
         private const uint SPDRP_HARDWAREID = 0x00000001;
         private const uint DIF_REGISTERDEVICE = 0x00000019;
         private const uint INSTALLFLAG_NONE = 0x00000000;
+        private const int ERROR_NO_MORE_ITEMS = 259;
         private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
         private static readonly Guid MediaClassGuid = new Guid("4d36e96c-e325-11ce-bfc1-08002be10318");
 
@@ -192,8 +200,8 @@ namespace HushCore.Install
         private static extern bool UpdateDriverForPlugAndPlayDevicesW(IntPtr hwndParent, string HardwareId,
             string FullInfPath, uint InstallFlags, out bool RebootRequired);
 
-        // Creates one root-enumerated device instance and binds the driver from the INF.
-        public static bool CreateDevice(string hardwareId, string description, string infPath)
+        // Creates one root-enumerated device instance. BindDriver then gives it the driver.
+        public static void CreateDevice(string hardwareId, string description)
         {
             Guid classGuid = MediaClassGuid;
             IntPtr set = SetupDiCreateDeviceInfoList(ref classGuid, IntPtr.Zero);
@@ -230,18 +238,22 @@ namespace HushCore.Install
             {
                 SetupDiDestroyDeviceInfoList(set);
             }
-
-            return BindDriver(hardwareId, infPath);
         }
 
         // Updates the driver on existing device instances. Returns true when a reboot is required.
+        // A device that already has this driver or a better one is left as it is.
         public static bool BindDriver(string hardwareId, string infPath)
         {
             bool rebootRequired;
             if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, hardwareId, infPath, INSTALLFLAG_NONE,
                     out rebootRequired))
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateDriverForPlugAndPlayDevicesW failed");
+                int error = Marshal.GetLastWin32Error();
+                if (error == ERROR_NO_MORE_ITEMS)
+                {
+                    return false;
+                }
+                throw new Win32Exception(error, "UpdateDriverForPlugAndPlayDevicesW failed");
             }
             return rebootRequired;
         }
@@ -319,13 +331,13 @@ try {
         Write-Host '    shutdown /r /t 0'
         Write-Host ''
     } elseif ($null -eq $testSigning) {
-        Write-Host 'Could not read the testsigning state from bcdedit (localized output). Continuing.' -ForegroundColor Yellow
+        Write-Host 'Could not read the test signing state from the registry. Continuing.' -ForegroundColor Yellow
     }
 
     Write-Host 'adding the driver package ...'
-    $addOutput = & pnputil.exe /add-driver $infPath /install 2>&1
-    $addExit = $LASTEXITCODE
-    $addOutput | ForEach-Object { Write-Host "  $_" }
+    # Without /install: no device exists yet on a first install, and pnputil would then report
+    # ERROR_NO_MORE_ITEMS (259) although the package was added. BindDriver installs it below.
+    $addExit = Invoke-PnpUtil -Arguments '/add-driver', $infPath
     if ($addExit -ne 0 -and $addExit -ne 3010) {
         Write-Host "pnputil /add-driver failed with exit code $addExit." -ForegroundColor Red
         if ($testSigning -eq $false) {
@@ -340,9 +352,17 @@ try {
     if ($existing.Count -eq 0) {
         Write-Host "creating device $hardwareId ..."
         try {
-            $rebootNeeded = [HushCore.Install.HushDeviceSetup]::CreateDevice($hardwareId, $deviceDescription, $infPath) -or $rebootNeeded
+            [HushCore.Install.HushDeviceSetup]::CreateDevice($hardwareId, $deviceDescription)
+            $rebootNeeded = [HushCore.Install.HushDeviceSetup]::BindDriver($hardwareId, $infPath) -or $rebootNeeded
         } catch {
             Write-Host "device creation failed: $($_.Exception.Message)" -ForegroundColor Red
+            foreach ($device in @(Get-HushDevices)) {
+                Write-Host "removing the unfinished device: $($device.InstanceId)"
+                $removeExit = Invoke-PnpUtil -Arguments '/remove-device', $device.InstanceId
+                if ($removeExit -ne 0 -and $removeExit -ne 3010) {
+                    Write-Host "pnputil /remove-device failed with exit code $removeExit. Run uninstall-driver.ps1 to clean up." -ForegroundColor Yellow
+                }
+            }
             exit 5
         }
     } else {

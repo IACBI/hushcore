@@ -1,0 +1,97 @@
+/* Colour themes. Every theme defines the same tokens, and check-themes.mjs verifies their contrast.
+   The selector also works below <html>, so a swatch in the picker shows its own theme's colours. */
+
+:root,
+[data-theme="midnight"] {
+    color-scheme: dark;
+    --bg: #0c1322;
+    --surface: #141d30;
+    --well: #080e1a;
+    --line: #2a3650;
+    --control-line: #66789d;
+    --text: #edf2fb;
+    --text-soft: #a9b6d0;
+    --accent: #3fd0e6;
+    --on-accent: #04212a;
+    --accent-2: #b39bff;
+    --ok: #57d98f;
+    --warn: #ffc15c;
+    --danger: #ff8199;
+    --on-danger: #33040f;
+}
+
+/* Mixing desk: warm graphite and lamp-lit VU meters. */
+[data-theme="console"] {
+    color-scheme: dark;
+    --bg: #211e1b;
+    --surface: #2d2925;
+    --well: #171412;
+    --line: #48413a;
+    --control-line: #8f8275;
+    --text: #f6efe4;
+    --text-soft: #c9bcab;
+    --accent: #f4b648;
+    --on-accent: #2b1c02;
+    --accent-2: #7fcdbb;
+    --ok: #a5d46a;
+    --warn: #ffcf70;
+    --danger: #ff9279;
+    --on-danger: #360d03;
+}
+
+/* Radio booth curtain. */
+[data-theme="velvet"] {
+    color-scheme: dark;
+    --bg: #1f1124;
+    --surface: #2d1a34;
+    --well: #150a19;
+    --line: #4b3055;
+    --control-line: #92709f;
+    --text: #f8edf8;
+    --text-soft: #cdb3d3;
+    --accent: #ff9fc6;
+    --on-accent: #3b0a21;
+    --accent-2: #a9b8ff;
+    --ok: #82dba6;
+    --warn: #ffc78a;
+    --danger: #ff8f8a;
+    --on-danger: #3a0707;
+}
+
+/* Brushed aluminium faceplate. */
+[data-theme="daylight"] {
+    color-scheme: light;
+    --bg: #dfe5ea;
+    --surface: #f7f9fa;
+    --well: #e9eef1;
+    --line: #c3cdd5;
+    --control-line: #6b7a87;
+    --text: #15212b;
+    --text-soft: #44535f;
+    --accent: #00607d;
+    --on-accent: #ffffff;
+    --accent-2: #6440b0;
+    --ok: #17683b;
+    --warn: #7d4e00;
+    --danger: #ad1f3d;
+    --on-danger: #ffffff;
+}
+
+/* For low vision and bright rooms. */
+[data-theme="contrast"] {
+    color-scheme: dark;
+    --bg: #000000;
+    --surface: #000000;
+    --well: #000000;
+    --line: #ffffff;
+    --control-line: #ffffff;
+    --text: #ffffff;
+    --text-soft: #ffffff;
+    --accent: #ffe100;
+    --on-accent: #000000;
+    --accent-2: #6fe7ff;
+    --ok: #5dff8f;
+    --warn: #ffe100;
+    --danger: #ff9d9d;
+    --on-danger: #000000;
+}

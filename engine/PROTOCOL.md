@@ -9,9 +9,9 @@ stderr is free-form logging. Every message is one JSON object on one line. Comma
 | cmd | fields | effect |
 | --- | --- | --- |
 | `devices` | | emit a `devices` event |
-| `start` | `input`, `output`, `monitor`, `monitor_enabled`, `mode`, `settings` | open streams and run. `input`/`output`/`monitor` are device names as shown by the UI, e.g. `"Mikrofon (Realtek(R) Audio) [Windows WASAPI]"`; a trailing ` [...]` host-API suffix is ignored and matching is by case-insensitive equality, then substring. Empty string = default: for output, `HushCore Sink` when installed, else the default render endpoint; for input, the default capture endpoint unless it is `HushCore Microphone` (that would capture the engine's own output), else the first other input. `mode` is `"shared"` (default) or `"exclusive"` (WASAPI only; other platforms run shared). `settings` is the flat settings object. |
+| `start` | `input`, `output`, `monitor`, `monitor_enabled`, `mode`, `settings` | open streams and run. `input`/`output`/`monitor` are device names as shown by the UI, e.g. `"Mikrofon (Realtek(R) Audio) [Windows WASAPI]"`; matching is by case-insensitive equality with the whole name, then without a trailing ` [...]` host-API suffix, then by substring. Empty string = default: for output, `HushCore Sink` when installed, else the default render endpoint; for input, the default capture endpoint unless it is `HushCore Microphone` (that would capture the engine's own output), else the first other input; for the monitor, the system default output. HushCore's own output is never an input, and `HushCore Sink` is never the monitor (see `monitor`). `mode` is `"shared"` (default) or `"exclusive"` (WASAPI only; other platforms run shared). `settings` is the flat settings object. |
 | `settings` | `settings` | replace the DSP settings on the fly (lock-free) |
-| `monitor` | `enabled`, `device` | start/stop the monitor stream while running |
+| `monitor` | `enabled`, `device` | start/stop the monitor stream while running. An empty `device` is the system default output. If the device is `HushCore Sink`, by name or as the default, the monitor is not opened (other apps would receive the voice twice) and a non-fatal `error` says so; the main stream keeps running. The same holds for `monitor` in `start`. |
 | `stop` | | close streams, stay alive |
 | `quit` | | stop and exit |
 

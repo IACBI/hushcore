@@ -51,8 +51,8 @@ inline void* __cdecl operator new(size_t Size, ULONG64 PoolFlags, ULONG Tag)
 }
 
 // Replacement deletes may not be inline (C4595); they are defined in Adapter.cpp.
-void __cdecl operator delete(void* Pointer);
-void __cdecl operator delete(void* Pointer, size_t Size);
+void __cdecl operator delete(void* Pointer) noexcept;
+void __cdecl operator delete(void* Pointer, size_t Size) noexcept;
 
 inline void __cdecl operator delete(void* Pointer, ULONG64, ULONG)
 {
@@ -77,13 +77,15 @@ public:
     VOID Write(_In_reads_bytes_(Frames * HushFrameBytes) const UCHAR* Source, _In_ ULONG Frames);
 
     // Copies up to Frames frames to Destination and zero-fills the rest. Never reads past
-    // the writer. A partial read counts as an underrun.
+    // the writer. A partial read counts as an underrun. After a drain or once the ring runs
+    // empty, returns silence until the writer is a full lag ahead again.
     VOID Read(_Out_writes_bytes_(Frames * HushFrameBytes) UCHAR* Destination, _In_ ULONG Frames);
 
     // Moves the reader to the writer so that no stale audio is replayed (render stop/pause).
     VOID Drain();
 
-    // Moves the reader LagFrames behind the writer (capture start).
+    // Sets the lag and moves the reader that far behind the writer (capture start), but never
+    // to frames written before the last Drain.
     VOID PositionReader(_In_ ULONG LagFrames);
 
     VOID GetCounters(_Out_ PULONG Overruns, _Out_ PULONG Underruns);
@@ -93,6 +95,9 @@ private:
     PUCHAR m_Storage;
     ULONGLONG m_WriteFrame;
     ULONGLONG m_ReadFrame;
+    ULONGLONG m_DrainFrame;
+    ULONG m_LagFrames;
+    BOOLEAN m_Priming;
     ULONG m_OverrunCount;
     ULONG m_UnderrunCount;
 };

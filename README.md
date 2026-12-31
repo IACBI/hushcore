@@ -22,20 +22,21 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 ### Features
 
 - **Own virtual microphone** on Windows, macOS and Linux, installed and removed with one script per platform. See [docs/VIRTUAL_DEVICE.md](docs/VIRTUAL_DEVICE.md).
-- **Noise suppression** in three modes: `OFF`, `ECO DSP` (spectral subtraction, no AI dependencies) and `HQ AI` (DeepFilterNet, optional).
+- **Noise suppression** in three modes: **Off**, **Eco DSP** (spectral subtraction, no AI dependencies) and **HQ AI** (DeepFilterNet, optional).
 - **Studio FX rack**: noise gate, 3-band EQ, compressor, de-esser, harmonic vocal exciter and peak limiter.
 - **VST3 host**: load any `.vst3` plugin through [pedalboard](https://github.com/spotify/pedalboard) and open its own editor from the dashboard.
 - **Presets**: four built-in presets, plus your own saved to `backend/user_presets.json`.
-- **Native audio engine**: a real-time Rust engine (WASAPI on Windows, Core Audio on macOS, PulseAudio/PipeWire on Linux) runs the DSP chain when it is available. The Python engine runs instead when VST3 hosting is enabled or the native engine is missing. On our Windows test PC (Realtek microphone, shared low-latency mode, 10 ms periods) the estimated latency averaged about 36 ms and CPU load about 0.7 %. Exclusive mode (Windows only) measured 17 ms and the Python engine 54 ms on the same PC. Measurements and conditions are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); your numbers depend on the audio driver.
+- **Native audio engine**: a real-time Rust engine (WASAPI on Windows, Core Audio on macOS, PulseAudio/PipeWire on Linux) runs the DSP chain when it is available. The Python engine takes over when a VST3 plugin is on, when HQ AI is selected and installed, or when the native engine is missing. On our Windows test PC (Realtek microphone, shared low-latency mode, 10 ms periods) the estimated latency averaged about 36 ms and CPU load about 0.7 %. Exclusive mode (Windows only) measured 17 ms and the Python engine 54 ms on the same PC. Measurements and conditions are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); your numbers depend on the audio driver.
 - **Self-healing audio**: unplugging a device, a sample-rate change, sleep and resume, or an audio service restart make the engine reconnect on its own; clock drift between the microphone and the virtual device is corrected sample by sample.
 - **Latency control** (Python engine): buffer size of 64, 128, 256 or 512 samples, or `auto`.
 - **Live status**: sample rate, estimated latency, CPU load, input and output meters, gate state and a clip indicator, with a spectrum, pulse or 3D cascade visualizer.
 - **Easy and Advanced views**: Easy shows presets and two sliders; Advanced shows the full FX rack.
+- **Themes**: Midnight, Console, Velvet, Daylight and High contrast, or match the system's light or dark setting. Text in every theme meets WCAG AA contrast, and animations respect the system's reduced-motion setting.
 - **Tray icon**: start or stop the engine, open the dashboard or exit, from the notification area.
 
 ### Requirements
 
-- Windows 10 or 11, macOS 11 or newer, or a Linux desktop with PipeWire or PulseAudio. The launcher is `run.bat` on Windows and `run.sh` on macOS and Linux.
+- Windows 10 or 11 (the virtual microphone driver needs version 2004 or later), macOS 11 or newer, or a Linux desktop with PipeWire or PulseAudio. The launcher is `run.bat` on Windows and `run.sh` on macOS and Linux.
 - Python 3.10 or newer, on `PATH`.
 - Node.js 20.19+ or 22.12+ (Node 21 is not supported), only to build the dashboard. If `backend\static\index.html` already exists, the build is skipped and Node is not needed.
 - The HushCore virtual device, to pass the processed voice to other apps (see Installation). On Linux, `libportaudio2` for the Python engine, and `libpulse-dev` and `pkg-config` to build the native one.
@@ -44,7 +45,7 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, and Linux: `hushcore-engine-<tag>-linux-x64.zip`. Both contain `hushcore-engine`; put it at `backend/bin/hushcore-engine`.
 
   The release binaries are not signed or notarized yet (see [docs/SIGNING.md](docs/SIGNING.md)).
-- Optional, for HQ AI: PyTorch and DeepFilterNet, which is a large download. HQ AI runs only at 48 kHz; at other sample rates it uses Eco DSP.
+- Optional, for HQ AI: Python 3.10 or 3.11 (DeepFilterNet has no packages for newer versions), PyTorch and DeepFilterNet, which is a large download. HQ AI runs only at 48 kHz; at other sample rates it uses Eco DSP.
 
 ### Installation
 
@@ -57,14 +58,14 @@ run.bat
 It does the following:
 
 1. Builds the dashboard into `backend\static`. This happens only when that folder is missing or you pass `--rebuild`.
-2. Creates `venv` and installs `backend\requirements.txt`. Packages are installed again only when that file changes.
+2. Creates `venv`, or creates it again when its Python was removed, and installs `backend\requirements.txt`. Packages are installed again only when that file changes.
 3. Builds the native engine with `cargo` if Rust is installed and no engine binary exists yet. Without Rust it continues with the Python engine.
-4. If DeepFilterNet is not installed, asks once whether to install the HQ AI components.
+4. If DeepFilterNet is not installed, asks whether to install the HQ AI components.
 5. Starts the backend and opens `http://127.0.0.1:8000`.
 
 | Option | Effect |
 | --- | --- |
-| `--rebuild` | Rebuild the dashboard and the native engine even when they already exist |
+| `--rebuild` | Rebuild the dashboard and the native engine even when they already exist. An engine in `backend/bin` is renamed to `hushcore-engine.old-N` so that the new build is used. |
 | `--ai` | Install the HQ AI components without asking |
 | `--no-ai` | Never ask about the HQ AI components |
 | `--help` | Show usage and exit |
@@ -82,9 +83,9 @@ The Windows driver is test-signed until attestation signing is done. Its package
 ### Usage
 
 1. Start HushCore with `run.bat` or `./run.sh`. The dashboard opens at `http://127.0.0.1:8000`.
-2. Set **Microphone (input device)** to your physical microphone.
-3. Leave **Broadcast output** on **Auto**, or pick **HushCore Sink**. The dashboard shows whether HushCore Microphone is installed.
-4. Click **START ENGINE**.
+2. Set **Microphone** to your physical microphone.
+3. Leave **Send voice to** on **Automatic**, or pick **HushCore Sink**. The dashboard shows whether HushCore Microphone is installed.
+4. Click **Start**.
 5. In Discord, OBS or Zoom, set the input device to **HushCore Microphone**. Keep the output on your headphones or speakers.
 
 ```
@@ -93,19 +94,19 @@ Physical mic -> HushCore -> HushCore Sink
                        HushCore Microphone -> Discord / OBS / Zoom
 ```
 
-> **Feedback:** if the broadcast output is your speakers or headphones, you hear your own processed voice, and the dashboard shows a warning. Keep the broadcast output on HushCore Sink, and leave **Hear myself (monitor)** off unless you want to monitor.
+> **Feedback:** if **Send voice to** is your speakers or headphones, you hear your own processed voice, and the dashboard shows a warning. Keep it on HushCore Sink, and turn **Hear myself** on only when you want to monitor.
 
-If a device disappears while the engine runs, the dashboard shows **RECONNECTING** and the engine reopens the devices as soon as they are back.
+If a device disappears while the engine runs, the dashboard shows **Reconnecting to the audio device...** and the engine reopens the devices as soon as they are back.
 
-**Noise suppression.** ECO DSP is always available. HQ AI uses DeepFilterNet when it can be imported, and runs only at 48 kHz. Otherwise, or for any frame where DeepFilterNet fails, it falls back to ECO DSP. The **AI ENGINE** status shows whether DeepFilterNet loaded.
+**Noise suppression.** Eco DSP is always available. HQ AI needs DeepFilterNet, the Python engine and a 48 kHz sample rate. With the audio engine on **Auto**, HushCore switches to the Python engine for it; if you force **Native**, or DeepFilterNet is missing or fails, Eco DSP is used instead. The **HQ AI** readout shows whether it is active. It adds 30 ms of latency and needs a fast processor: a Core i5-11400H spends about 7 ms of every 10 ms on it. If the **CPU** readout stays near 100 %, use Eco DSP.
 
-**Signal chain.** input gain, noise gate, noise suppression, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
+**Signal chain.** input gain, noise suppression, noise gate, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
 
-**Presets.** Apply **Bypass**, **Clean voice**, **Gaming** or **Broadcaster** from the Easy view. To save the current DSP settings, type a name next to **SAVE**. Names are 1 to 32 letters, digits, spaces, `-` or `_`, and cannot reuse a built-in name. Saved presets hold DSP settings only; applying one leaves devices, gains, buffer size and the VST3 path unchanged.
+**Presets.** Apply **Bypass**, **Clean voice**, **Gaming** or **Broadcaster** from the Easy view. To save the current DSP settings, type a name and click **Save preset**. Names are 1 to 32 letters, digits, spaces, `-` or `_`, and cannot reuse a built-in name. Saved presets hold DSP settings only; applying one leaves devices, gains, buffer size and the VST3 path unchanged.
 
-**VST3.** In the **VST3 HOST** tab, enter the path to a `.vst3` file, click **LOAD**, enable the plugin and use **OPEN PLUGIN EDITOR**. If a plugin fails, HushCore bypasses it until its path changes or it is disabled.
+**VST3.** In the **VST3** tab of the Advanced view, enter the path to a `.vst3` file or bundle folder, click **Load**, turn the plugin on and use **Open plugin editor**. If a plugin fails, HushCore bypasses it until its path changes or it is disabled. Files that contain several plugins are not supported.
 
-**Live status.** The status strip shows the sample rate, an estimated latency (one 10 ms processing frame plus the audio stream latency) and CPU load as a share of that frame's time budget. **CLIP** lights when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
+**Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the latency of the audio streams, HQ AI and the VST3 plugin) and CPU load as a share of that frame's time budget. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
 
 **Tray icon.** Right-click the HushCore icon in the notification area to open the dashboard, start or stop the audio engine, or exit.
 
@@ -117,7 +118,7 @@ Set these environment variables before running `run.bat` or `run.sh`:
 | --- | --- | --- |
 | `HUSHCORE_PORT` | `8000` | Port for the dashboard and API. Invalid values fall back to 8000. |
 | `HUSHCORE_NO_BROWSER` | unset | Set to `1` to keep HushCore from opening a browser window at start. |
-| `HUSHCORE_ENGINE` | `auto` | `auto` uses the native engine when available; `native` or `python` forces one. Also switchable in the dashboard under Advanced. |
+| `HUSHCORE_ENGINE` | `auto` | `auto` uses the native engine when available; `native` or `python` forces one. Also switchable in the dashboard, in the Advanced view. |
 
 Settings are stored in `backend\settings.json` and your presets in `backend\user_presets.json`. Both files are git-ignored. Delete either one to reset it.
 
@@ -135,11 +136,12 @@ pip install -r backend/requirements-dev.txt
 python -m pytest backend/tests -q
 cargo test --release --manifest-path engine/Cargo.toml
 cd frontend
-npm install
+npm ci
+npm test
 npm run dev
 ```
 
-`npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
+`npm test` checks the themes' contrast and the visualizer. `npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
 
 CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs the plug-in and runs the loopback test on a macOS runner, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10 and 3.12. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
 
@@ -162,20 +164,21 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 ### Özellikler
 
 - **Kendi sanal mikrofonu**: Windows, macOS ve Linux'ta her platform için tek bir betikle kurulur ve kaldırılır. Bkz. [docs/VIRTUAL_DEVICE.md](docs/VIRTUAL_DEVICE.md).
-- **Gürültü engelleme**, üç modda: `OFF`, `ECO DSP` (spektral çıkarma, yapay zeka bağımlılığı yok) ve `HQ AI` (DeepFilterNet, isteğe bağlı).
+- **Gürültü engelleme**, üç modda: **Off** (kapalı), **Eco DSP** (spektral çıkarma, yapay zeka bağımlılığı yok) ve **HQ AI** (DeepFilterNet, isteğe bağlı).
 - **Studio FX rafı**: gürültü kapısı (gate), 3 bantlı EQ, kompresör, de-esser, harmonik vokal exciter ve tepe sınırlayıcı (limiter).
 - **VST3 barındırma**: herhangi bir `.vst3` eklentisini [pedalboard](https://github.com/spotify/pedalboard) ile yükleyin ve eklentinin kendi editörünü panelden açın.
 - **Hazır ayarlar**: dört yerleşik ön ayar ve kendi kaydettiğiniz ayarlar (`backend/user_presets.json`).
-- **Yerel ses motoru**: kullanılabilir olduğunda ses zincirini gerçek zamanlı bir Rust motoru çalıştırır (Windows'ta WASAPI, macOS'ta Core Audio, Linux'ta PulseAudio/PipeWire). VST3 etkinleştirildiğinde ya da yerel motor yoksa Python motoru devralır. Test bilgisayarımızda (Realtek mikrofon, paylaşımlı düşük gecikmeli mod, 10 ms periyotlar) tahmini gecikme ortalama yaklaşık 36 ms, CPU yükü yaklaşık %0,7 oldu. Aynı bilgisayarda exclusive mod (yalnızca Windows) 17 ms, Python motoru 54 ms ölçüldü. Ölçümler ve koşullar [docs/BENCHMARKS.md](docs/BENCHMARKS.md) dosyasında; sizin değerleriniz ses sürücünüze bağlıdır.
+- **Yerel ses motoru**: kullanılabilir olduğunda ses zincirini gerçek zamanlı bir Rust motoru çalıştırır (Windows'ta WASAPI, macOS'ta Core Audio, Linux'ta PulseAudio/PipeWire). Bir VST3 eklentisi açıldığında, HQ AI kuruluyken seçildiğinde ya da yerel motor bulunmadığında Python motoru devralır. Test bilgisayarımızda (Realtek mikrofon, paylaşımlı düşük gecikmeli mod, 10 ms periyotlar) tahmini gecikme ortalama yaklaşık 36 ms, CPU yükü yaklaşık %0,7 oldu. Aynı bilgisayarda exclusive mod (yalnızca Windows) 17 ms, Python motoru 54 ms ölçüldü. Ölçümler ve koşullar [docs/BENCHMARKS.md](docs/BENCHMARKS.md) dosyasında; sizin değerleriniz ses sürücünüze bağlıdır.
 - **Kendini toparlayan ses**: aygıtın çıkarılması, örnekleme hızının değişmesi, uyku ve uyanma ya da ses servisinin yeniden başlaması durumunda motor aygıtlara kendisi yeniden bağlanır. Mikrofon ile sanal aygıt arasındaki saat kayması örnek örnek düzeltilir.
 - **Gecikme kontrolü** (Python motoru): 64, 128, 256 veya 512 örneklik tampon boyutu ya da `auto`.
 - **Canlı durum**: örnekleme hızı, tahmini gecikme, CPU yükü, giriş ve çıkış ölçerleri, gate durumu, kırpma göstergesi ve spektrum, pulse ya da 3D cascade görselleştiricisi.
 - **Easy ve Advanced görünümleri**: Easy'de hazır ayarlar ile iki kaydırıcı, Advanced'de tüm FX rafı bulunur.
+- **Temalar**: Midnight, Console, Velvet, Daylight ve High contrast; isterseniz panel sistemin açık ya da koyu ayarına uyar. Bütün temalarda metinler WCAG AA kontrastını sağlar, animasyonlar sistemin hareketi azaltma ayarına uyar.
 - **Tepsi simgesi**: bildirim alanından motoru başlatıp durdurun, paneli açın ya da uygulamadan çıkın.
 
 ### Gereksinimler
 
-- Windows 10 veya 11, macOS 11 veya daha yeni ya da PipeWire veya PulseAudio kullanan bir Linux masaüstü. Başlatıcı Windows'ta `run.bat`, macOS ve Linux'ta `run.sh` dosyasıdır.
+- Windows 10 veya 11 (sanal mikrofon sürücüsü için 2004 ya da sonrası), macOS 11 veya daha yeni ya da PipeWire veya PulseAudio kullanan bir Linux masaüstü. Başlatıcı Windows'ta `run.bat`, macOS ve Linux'ta `run.sh` dosyasıdır.
 - Python 3.10 veya daha yeni, `PATH` içinde.
 - Node.js 20.19+ ya da 22.12+ (Node 21 desteklenmez); yalnızca paneli derlemek için gerekir. `backend\static\index.html` zaten varsa derleme atlanır ve Node gerekmez.
 - İşlenmiş sesi diğer uygulamalara aktarmak için HushCore sanal aygıtı (bkz. Kurulum). Linux'ta Python motoru için `libportaudio2`, yerel motoru derlemek için `libpulse-dev` ve `pkg-config`.
@@ -184,7 +187,7 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, Linux: `hushcore-engine-<tag>-linux-x64.zip`. İkisinde de `hushcore-engine` bulunur; `backend/bin/hushcore-engine` olarak koyun.
 
   Sürüm ikilileri henüz imzalanmış ya da notarize edilmiş değildir (bkz. [docs/SIGNING.md](docs/SIGNING.md)).
-- İsteğe bağlı HQ AI için PyTorch ve DeepFilterNet; büyük bir indirmedir. HQ AI yalnızca 48 kHz'de çalışır, diğer örnekleme hızlarında Eco DSP kullanılır.
+- İsteğe bağlı HQ AI için Python 3.10 veya 3.11 (DeepFilterNet'in daha yeni sürümler için paketi yok), PyTorch ve DeepFilterNet; büyük bir indirmedir. HQ AI yalnızca 48 kHz'de çalışır, diğer örnekleme hızlarında Eco DSP kullanılır.
 
 ### Kurulum
 
@@ -197,14 +200,14 @@ run.bat
 Bu dosya şunları yapar:
 
 1. Paneli `backend\static` klasörüne derler. Bu yalnızca klasör yoksa ya da `--rebuild` verildiğinde yapılır.
-2. `venv` sanal ortamını oluşturur ve `backend\requirements.txt` dosyasını kurar. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur.
+2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve `backend\requirements.txt` dosyasını yükler. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur.
 3. Rust kuruluysa ve henüz motor ikilisi yoksa yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
-4. DeepFilterNet kurulu değilse HQ AI bileşenlerini kurmak isteyip istemediğinizi bir kez sorar.
+4. DeepFilterNet kurulu değilse HQ AI bileşenlerini kurmak isteyip istemediğinizi sorar.
 5. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
 
 | Seçenek | Etkisi |
 | --- | --- |
-| `--rebuild` | `backend\static` ve yerel motor zaten varsa bile yeniden derler |
+| `--rebuild` | Panel ve yerel motor zaten varsa bile ikisini de yeniden derler. `backend/bin` içindeki motorun adını `hushcore-engine.old-N` yapar; böylece yeni derleme kullanılır. |
 | `--ai` | HQ AI bileşenlerini sormadan kurar |
 | `--no-ai` | HQ AI bileşenleri hakkında hiç sormaz |
 | `--help` | Kullanım bilgisini gösterip çıkar |
@@ -222,9 +225,9 @@ Windows sürücüsü, imzalama için attestation süreci tamamlanana kadar test 
 ### Kullanım
 
 1. `run.bat` ya da `./run.sh` ile HushCore'u başlatın. Panel `http://127.0.0.1:8000` adresinde açılır.
-2. **Microphone (input device)** alanından fiziksel mikrofonunuzu seçin.
-3. **Broadcast output** alanını **Auto** bırakın ya da **HushCore Sink** seçin. Panel, HushCore Microphone'un kurulu olup olmadığını gösterir.
-4. **START ENGINE** düğmesine tıklayın.
+2. **Microphone** alanından fiziksel mikrofonunuzu seçin.
+3. **Send voice to** alanını **Automatic** bırakın ya da **HushCore Sink** seçin. Panel, HushCore Microphone'un kurulu olup olmadığını gösterir.
+4. **Start** düğmesine tıklayın.
 5. Discord, OBS veya Zoom'da giriş aygıtını **HushCore Microphone** olarak ayarlayın. Çıkışı kulaklık ya da hoparlörünüzde bırakın.
 
 ```
@@ -233,19 +236,19 @@ Physical mic -> HushCore -> HushCore Sink
                        HushCore Microphone -> Discord / OBS / Zoom
 ```
 
-> **Geri besleme:** Broadcast output olarak hoparlör ya da kulaklık seçerseniz kendi işlenmiş sesinizi duyarsınız ve panel bir uyarı gösterir. Broadcast output'u HushCore Sink olarak tutun; **Hear myself (monitor)** seçeneğini yalnızca kendinizi dinlemek istediğinizde açın.
+> **Geri besleme:** **Send voice to** alanında hoparlör ya da kulaklık seçerseniz kendi işlenmiş sesinizi duyarsınız ve panel bir uyarı gösterir. Bu alanı HushCore Sink'te tutun; **Hear myself** seçeneğini yalnızca kendinizi dinlemek istediğinizde açın.
 
-Motor çalışırken bir aygıt kaybolursa panel **RECONNECTING** gösterir ve aygıt geri geldiğinde motor ona yeniden bağlanır.
+Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio device...** yazısını gösterir ve aygıt geri geldiğinde motor ona yeniden bağlanır.
 
-**Gürültü engelleme.** ECO DSP her zaman kullanılabilir. HQ AI, DeepFilterNet yüklenebildiğinde çalışır ve yalnızca 48 kHz'de etkindir. Aksi halde, ya da DeepFilterNet'in bir karede hata verdiği durumlarda ECO DSP'ye döner. **AI ENGINE** durumu DeepFilterNet'in yüklenip yüklenmediğini gösterir.
+**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI için DeepFilterNet, Python motoru ve 48 kHz örnekleme hızı gerekir. Ses motoru **Auto** ayarındaysa HushCore bunun için Python motoruna kendisi geçer. **Native** seçerseniz ya da DeepFilterNet yoksa veya hata verirse yerine Eco DSP çalışır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. 30 ms gecikme ekler ve hızlı bir işlemci ister: Core i5-11400H her 10 ms'nin yaklaşık 7 ms'sini buna harcar. **CPU** göstergesi %100'e yakın kalıyorsa Eco DSP kullanın.
 
-**Sinyal zinciri.** Giriş kazancı, gate, gürültü engelleme, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
+**Sinyal zinciri.** Giriş kazancı, gürültü engelleme, gate, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
 
-**Hazır ayarlar.** Easy görünümündeki **Bypass**, **Clean voice**, **Gaming** veya **Broadcaster** ayarlarından birini uygulayın. Mevcut DSP ayarlarını kaydetmek için **SAVE** yanındaki alana bir ad yazın. Adlar 1 ile 32 karakter arasında olmalı; harf, rakam, boşluk, `-` veya `_` içerebilir ve yerleşik bir adı kullanamaz. Kaydedilen ayarlar yalnızca DSP değerlerini tutar; bir ön ayar uygulandığında aygıtlar, kazançlar, tampon boyutu ve VST3 yolu değişmez.
+**Hazır ayarlar.** Easy görünümündeki **Bypass**, **Clean voice**, **Gaming** veya **Broadcaster** ayarlarından birini uygulayın. Mevcut DSP ayarlarını kaydetmek için bir ad yazıp **Save preset** düğmesine tıklayın. Adlar 1 ile 32 karakter arasında olmalı; harf, rakam, boşluk, `-` veya `_` içerebilir ve yerleşik bir adı kullanamaz. Kaydedilen ayarlar yalnızca DSP değerlerini tutar; bir ön ayar uygulandığında aygıtlar, kazançlar, tampon boyutu ve VST3 yolu değişmez.
 
-**VST3.** **VST3 HOST** sekmesinde bir `.vst3` dosyasının yolunu girin, **LOAD** düğmesine tıklayın, eklentiyi etkinleştirin ve **OPEN PLUGIN EDITOR** ile eklentinin editörünü açın. Eklenti hata verirse, yolu değişene ya da eklenti devre dışı bırakılana kadar atlanır.
+**VST3.** Advanced görünümünün **VST3** sekmesinde bir `.vst3` dosyasının ya da paket klasörünün yolunu girin, **Load** düğmesine tıklayın, eklentiyi açın ve **Open plugin editor** ile eklentinin editörünü açın. Eklenti hata verirse, yolu değişene ya da eklenti devre dışı bırakılana kadar atlanır. İçinde birden çok eklenti olan dosyalar desteklenmez.
 
-**Canlı durum.** Durum şeridi örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışının gecikmesi) ve karenin süre bütçesine oranla CPU yükünü gösterir. Çıkış tam ölçeğin 0,99'una ulaştığında **CLIP** yanar ve son kırpmadan sonra bir saniye yanık kalır.
+**Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışlarının, HQ AI'ın ve VST3 eklentisinin gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
 
 **Tepsi simgesi.** Bildirim alanındaki HushCore simgesine sağ tıklayarak paneli açabilir, ses motorunu başlatabilir ya da durdurabilir veya uygulamadan çıkabilirsiniz.
 
@@ -257,7 +260,7 @@ Motor çalışırken bir aygıt kaybolursa panel **RECONNECTING** gösterir ve a
 | --- | --- | --- |
 | `HUSHCORE_PORT` | `8000` | Panel ve API portu. Geçersiz değerler 8000'e döner. |
 | `HUSHCORE_NO_BROWSER` | tanımsız | Başlangıçta tarayıcının açılmasını engellemek için `1` yapın. |
-| `HUSHCORE_ENGINE` | `auto` | `auto` yerel motoru kullanılabildiğinde seçer; `native` ya da `python` birini zorlar. Panelde Advanced altından da değiştirilebilir. |
+| `HUSHCORE_ENGINE` | `auto` | `auto` yerel motoru kullanılabildiğinde seçer; `native` ya da `python` birini zorlar. Panelin Advanced görünümünden de değiştirilebilir. |
 
 Ayarlar `backend\settings.json`, kendi ön ayarlarınız `backend\user_presets.json` dosyasında saklanır. İki dosya da Git tarafından yok sayılır; birini silmek onu sıfırlar.
 
@@ -275,11 +278,12 @@ pip install -r backend/requirements-dev.txt
 python -m pytest backend/tests -q
 cargo test --release --manifest-path engine/Cargo.toml
 cd frontend
-npm install
+npm ci
+npm test
 npm run dev
 ```
 
-`npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
+`npm test` temaların kontrastını ve görselleştiriciyi denetler. `npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
 
 CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler; eklentiyi bir macOS makinesine kurup geri döngü testini çalıştırır; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10 ile 3.12'de çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
 

@@ -12,6 +12,30 @@ platform; its numbers are in each `engine` job log.
 | 128 samples (2.67 ms) | 9.45 µs | 0.354 % of one core |
 | 480 samples (10 ms) | 30.86 µs | 0.309 % of one core |
 
+## HQ AI (DeepFilterNet)
+
+Synthesised speech with white noise at 10 dB, 8 s, through the Python engine without gate and compressor.
+SI-SDR is the ratio of voice to everything else; higher is better. Core i5-11400H, PyTorch 2.16.0 (CPU).
+
+| Processing | SI-SDR | Added delay | Time per 10 ms frame, median / 99 % |
+| --- | --- | --- | --- |
+| Noisy input | 9.9 dB | | |
+| Eco DSP | 16.7 dB | 5 ms | 0.4 / 1.0 ms |
+| HQ AI, frame by frame with `enhance()` (before) | 1.2 dB | 0 ms | about 8 ms |
+| HQ AI, streaming (now) | 19.0 dB | 30 ms | 6.6 / 9.3 ms |
+| Whole file through the library, for reference | 19.0 dB | | |
+
+The HQ AI times are for frames that arrive every 10 ms, in the Windows audio scheduler class, on a PC with other
+programs open. The same frames in alternating 0.6 s slices, 880 per row:
+
+| Scheduling | Frames over 10 ms | Furthest behind real time |
+| --- | --- | --- |
+| Normal priority (before) | 7 % | 93 ms |
+| "Pro Audio" class, critical priority (now) | under 1 % | 3 ms |
+
+This processor is close to the minimum for HQ AI. On a slower one the **CPU** readout approaches 100 % and the
+voice drops out; Eco DSP needs a tenth of the time.
+
 ## End-to-end engine (Windows, real hardware)
 
 `hushcore-engine selftest`, Realtek microphone to default output, shared low-latency mode,
