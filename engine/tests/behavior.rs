@@ -1,8 +1,10 @@
 //! Behaviour tests for the eco noise suppressor and the full chain: tone and noise separation,
 //! silence and non-finite input, block-size independence, latency, metering and clipping.
 
+use hushcore_engine::dsp::compressor::DynamicsCompressor;
 use hushcore_engine::dsp::deesser::DeEsser;
 use hushcore_engine::dsp::gate::NoiseGate;
+use hushcore_engine::dsp::limiter::Limiter;
 use hushcore_engine::dsp::ns::{NoiseSuppressor, LATENCY_SAMPLES};
 use hushcore_engine::{Chain, Settings};
 use realfft::RealFftPlanner;
@@ -420,4 +422,96 @@ fn a_closed_gate_is_exactly_silent() {
         gate.process(&mut last, -45.0, 150.0);
     }
     assert!(last.iter().all(|&v| v == 0.0), "closed gate still passes {:e}", last[0]);
+}
+
+/// Largest change from one sample to the next.
+fn largest_step(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn gains_move_smoothly_across_block_edges() {
+    // A constant signal shows the gain itself: a gain that jumps at a block edge is a step in the output.
+    let sr = 48_000.0;
+    for block in [48usize, 144, 480] {
+        let mut gate = NoiseGate::new(sr);
+        let mut gated = Vec::new();
+        for i in 0..60 * 480 / block {
+            let level = if i * block < 10 * 480 { 0.5 } else { 0.0 };
+            gate.update(&vec![level; block], -45.0, 10.0);
+            let mut ones = vec![1.0f32; block];
+            gate.apply(&mut ones);
+            gated.extend(ones);
+        }
+        assert_eq!(gated.last(), Some(&0.0));
+        let step = largest_step(&gated);
+        // The steepest slope wanted is the 2 ms attack: 96 samples from shut to open.
+        assert!(step < 1.0 / 96.0, "gate, block {block}: step {step}");
+
+        let mut comp = DynamicsCompressor::new(sr);
+        comp.configure(-40.0, 20.0, 1.0, 10.0);
+        let mut squeezed = vec![0.5f32; 20 * 480];
+        for b in squeezed.chunks_mut(block) {
+            comp.process(b);
+        }
+        assert!(squeezed.last().is_some_and(|&v| v < 0.05));
+        let step = largest_step(&squeezed);
+        assert!(step < 0.02, "compressor, block {block}: step {step}");
+
+        let mut limiter = Limiter::new(sr, 100.0);
+        limiter.process(&mut vec![4.0f32; block], 0.9);
+        let mut recovering = vec![0.5f32; 20 * 480];
+        for b in recovering.chunks_mut(block) {
+            limiter.process(b, 0.9);
+        }
+        let step = largest_step(&recovering);
+        assert!(step < 0.001, "limiter, block {block}: step {step}");
+    }
+}
+
+#[test]
+fn limiter_never_passes_its_ceiling() {
+    let mut rng = Rng(21);
+    for block in [1usize, 48, 480] {
+        let mut limiter = Limiter::new(48_000.0, 100.0);
+        // Loudness changes every 7 ms, so peaks fall anywhere inside a block.
+        let mut x = white_noise(&mut rng, 48_000, 1.0);
+        for (i, v) in x.iter_mut().enumerate() {
+            *v *= [0.1, 3.0, 0.5, 8.0][i / 336 % 4];
+        }
+        for b in x.chunks_mut(block) {
+            limiter.process(b, 0.891);
+        }
+        let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= 0.891 + 1e-6, "block {block}: peak {peak}");
+    }
+}
+
+#[test]
+fn moving_a_gain_or_switching_a_stage_does_not_click() {
+    let mut settings = Settings {
+        gate_enabled: false,
+        ns_mode: "off".into(),
+        eq_enabled: false,
+        compressor_enabled: true,
+        compressor_threshold_db: -40.0,
+        output_gain: 1.0,
+        ..Settings::default()
+    };
+    let mut chain = Chain::new(48_000);
+    let mut out = Vec::new();
+    for i in 0..200 {
+        match i {
+            100 => settings.output_gain = 0.2,
+            130 => settings.input_gain = 0.5,
+            160 => settings.compressor_enabled = false,
+            _ => {}
+        }
+        chain.apply(&settings);
+        let mut y = vec![0.0f32; 480];
+        chain.process(&[0.3; 480], &mut y);
+        out.extend(y);
+    }
+    let step = largest_step(&out[50 * 480..]);
+    assert!(step < 0.002, "step {step}");
 }

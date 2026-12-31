@@ -4,7 +4,7 @@ The references come from the Python DSP classes in backend/audio_processor.py, d
 with the same 480-sample blocks the Python engine uses (10 ms at 48 kHz). The Rust
 integration tests in engine/tests/golden.rs read the manifest and compare against them.
 
-Run from the repository root:  py -3.10 engine/tests/gen_golden.py
+Run from the repository root:  python engine/tests/gen_golden.py
 """
 
 import json
@@ -27,8 +27,8 @@ SEED = 20260101
 
 # Tolerances are max absolute sample error against the Python reference (full scale = 1.0).
 # Filters are exact linear maps, so only float32/float64 rounding differs. The envelope
-# modules are block-level in both implementations; their gain steps are identical at
-# block 480, so the bound is loose only to absorb float32 rounding of the detector input.
+# modules are block-level in both implementations; their gains are identical at block
+# 480, so the bound is loose only to absorb float32 rounding of the detector input.
 TOL_FILTER = 1e-5
 TOL_ENVELOPE = 1e-4
 
@@ -74,14 +74,15 @@ def make_cases():
         run=lambda y: _blocks(y, comp.process),
     ))
 
-    # Gate: tone bursts over a quiet floor, so the gate opens, holds and closes.
-    gate_env = (np.floor(t * 4.0).astype(int) % 2 == 0).astype(np.float64)
+    # Gate: a tone burst over a quiet floor, then the floor alone until the gate is shut, then a second
+    # burst that starts in the middle of a block.
+    gate_env = ((t < 0.02) | (t >= 0.225)).astype(np.float64)
     x = gate_env * 0.3 * np.sin(2 * np.pi * 300.0 * t) + 0.003 * rng.standard_normal(N)
     gate = ap.NoiseGate(sr=SR, block_size=BLOCK)
     cases.append(dict(
         name="gate", module="gate", input=x, tolerance=TOL_ENVELOPE,
-        params={"threshold_db": -45.0, "release_ms": 150.0},
-        run=lambda y: _blocks(y, lambda b: gate.process(b, -45.0, 150.0)),
+        params={"threshold_db": -45.0, "release_ms": 10.0},
+        run=lambda y: _blocks(y, lambda b: gate.process(b, -45.0, 10.0)),
     ))
 
     # De-esser: sibilant noise bursts above a low tone.
@@ -133,6 +134,9 @@ def main():
     for case in make_cases():
         x = case["input"].astype(np.float32)
         y = case["run"](x).astype(np.float32)
+        if case["name"] == "gate":
+            silent = np.flatnonzero(y == 0.0)
+            assert silent.size > BLOCK and np.any(y[silent[-1]:]), "the gate must shut and open again"
         in_name = f"{case['name']}.input.f32"
         out_name = f"{case['name']}.expected.f32"
         x.astype("<f4").tofile(os.path.join(GOLDEN, in_name))

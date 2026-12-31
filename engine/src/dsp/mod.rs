@@ -66,8 +66,8 @@ impl Default for Metrics {
 /// in `new`; `apply` only recomputes filter coefficients.
 pub struct Chain {
     sr: f64,
-    input_gain: f64,
-    output_gain: f64,
+    input_gain: Gain,
+    output_gain: Gain,
     ns_on: bool,
     ns_strength: f64,
     ns: NoiseSuppressor,
@@ -99,8 +99,8 @@ impl Chain {
         let frame_len = (sr / 100.0).round() as usize; // the Python engine's 10 ms frame
         Self {
             sr,
-            input_gain: 1.0,
-            output_gain: 1.0,
+            input_gain: Gain::new(1.0),
+            output_gain: Gain::new(1.0),
             ns_on: true,
             ns_strength: 0.8,
             ns: NoiseSuppressor::new(sr, &mut planner),
@@ -128,8 +128,8 @@ impl Chain {
     /// Applies settings. Values are clamped to the ranges in backend/config.py SCHEMA; NaN and
     /// infinite values fall back to the defaults. Does not allocate.
     pub fn apply(&mut self, s: &Settings) {
-        self.input_gain = num(f64::from(s.input_gain), 1.0, 0.0, 4.0);
-        self.output_gain = num(f64::from(s.output_gain), 1.0, 0.0, 4.0);
+        self.input_gain.target = num(f64::from(s.input_gain), 1.0, 0.0, 4.0);
+        self.output_gain.target = num(f64::from(s.output_gain), 1.0, 0.0, 4.0);
 
         // "high" uses the eco DSP until the native DeepFilterNet path exists, as in Python.
         self.ns_on = matches!(s.ns_mode.as_str(), "eco" | "high");
@@ -183,10 +183,7 @@ impl Chain {
             *o = if x.is_finite() { x.clamp(-INPUT_LIMIT, INPUT_LIMIT) } else { 0.0 };
         }
         let input_rms = rms_db(out);
-        let gain = self.input_gain as f32;
-        for o in out.iter_mut() {
-            *o *= gain;
-        }
+        self.input_gain.process(out);
 
         if self.gate_on {
             self.gate.update(out, self.gate_threshold_db, self.gate_release_ms);
@@ -203,9 +200,7 @@ impl Chain {
         // The gate acts only now: gated silence in the suppressor's input would reset its noise estimate and
         // leave the first 1.5 s of every phrase unsuppressed. The gain leads the audio by the suppressor's
         // delay (5.3 ms at 48 kHz), which opens the gate just ahead of an onset; the hold covers the close.
-        if self.gate_on {
-            self.gate.apply(out);
-        }
+        self.gate.apply(out);
 
         if self.deesser_on {
             self.deesser.process(out);
@@ -215,16 +210,15 @@ impl Chain {
         }
         if self.comp_on {
             self.comp.process(out);
+        } else {
+            self.comp.bypass(out);
         }
         if self.exciter_on {
             self.exciter.process(out);
         }
         self.limiter.process(out, self.limiter_threshold);
 
-        let out_gain = self.output_gain as f32;
-        for o in out.iter_mut() {
-            *o *= out_gain;
-        }
+        self.output_gain.process(out);
 
         let peak = out.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         if f64::from(peak) >= CLIP_LEVEL {
@@ -266,6 +260,40 @@ impl Chain {
 /// Clamps `v` to [lo, hi], falling back to `default` for NaN and infinite values.
 fn num(v: f64, default: f64, lo: f64, hi: f64) -> f64 {
     if v.is_finite() { v.clamp(lo, hi) } else { default.clamp(lo, hi) }
+}
+
+/// Multiplies `data` by a gain that moves linearly from `from` to `to` over the first `len` samples and
+/// then stays there. A gain that jumped at every block edge would be heard as clicks and roughness.
+pub(crate) fn ramp(data: &mut [f32], from: f64, to: f64, len: usize) {
+    let len = len.clamp(1, data.len().max(1));
+    let moving = if from == to { 0 } else { (len - 1).min(data.len()) };
+    let step = (to - from) / len as f64;
+    let (head, tail) = data.split_at_mut(moving);
+    for (i, s) in head.iter_mut().enumerate() {
+        *s = (f64::from(*s) * (from + step * (i + 1) as f64)) as f32;
+    }
+    let gain = to as f32;
+    for s in tail {
+        *s *= gain;
+    }
+}
+
+/// A gain the user sets. A change is spread over one block.
+struct Gain {
+    target: f64,
+    /// `None` until the first block, which starts at the target.
+    applied: Option<f64>,
+}
+
+impl Gain {
+    fn new(target: f64) -> Self {
+        Self { target, applied: None }
+    }
+
+    fn process(&mut self, data: &mut [f32]) {
+        let from = self.applied.replace(self.target).unwrap_or(self.target);
+        ramp(data, from, self.target, data.len());
+    }
 }
 
 /// Length of the level-detector window: the Python engine's 10 ms frame. Detectors measure over

@@ -1,4 +1,7 @@
-//! Peak limiter: instant attack to the ceiling for the block, exponential release afterwards.
+//! Peak limiter: the gain is down by the first sample that would pass the ceiling and recovers
+//! exponentially afterwards. No sample ever passes the ceiling, and there is no look-ahead delay.
+
+use super::ramp;
 
 pub struct Limiter {
     sr: f64,
@@ -20,16 +23,17 @@ impl Limiter {
         let peak = data.iter().fold(0.0f64, |m, &v| m.max(f64::from(v.abs())));
         let target = if peak <= threshold_lin { 1.0 } else { threshold_lin / peak };
 
+        let from = self.gain;
+        let mut len = data.len();
         if target < self.gain {
             self.gain = target;
+            // Up to the first sample that is too loud the old gain was fine, so there is room to move.
+            len = data.iter().position(|v| f64::from(v.abs()) * from > threshold_lin).map_or(len, |i| i + 1);
         } else {
             let alpha = (-dt_ms / self.release_ms).exp();
             self.gain = alpha * self.gain + (1.0 - alpha) * target;
         }
 
-        let gain = self.gain as f32;
-        for s in data.iter_mut() {
-            *s *= gain;
-        }
+        ramp(data, from, self.gain, len);
     }
 }
