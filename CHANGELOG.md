@@ -19,6 +19,9 @@ All notable changes to HushCore are listed here, newest first. The format follow
   supported Python version works, and HQ AI no longer needs the Python engine. With a VST3 plug-in on, the Python
   engine borrows it from the native one. The launchers build a new engine when the existing one has no HQ AI yet.
   To get the disk space of PyTorch back, delete the `venv` folder; the next start creates it again.
+- **One package per platform** in each release, with the dashboard, the engine and the virtual device. It needs only
+  Python. CI starts every package on its platform before a release. The licences of the included software are part
+  of it.
 - VST3 plug-ins that only take stereo work, and on Windows the path may be a bundle folder.
 - CI compares HQ AI with a recording made by the original network, on every platform.
 - CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests
@@ -40,7 +43,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
   longer allows Google Fonts or inline styles.
 - Changing a device while HushCore is stopped no longer starts the engine.
 - The Windows driver requires Windows 10 2004 or later, which it already needed to load.
-- The launchers build the dashboard again when its source is newer, for example after an update.
+- The launchers build the dashboard again when its source is newer, for example after an update. `run.sh` says why a
+  native engine does not run, such as a missing `libpulse0`.
 - `--rebuild` renames an engine in `backend/bin`, which would otherwise hide the new build. The launchers create
   `venv` again when its Python was removed.
 
@@ -54,6 +58,7 @@ All notable changes to HushCore are listed here, newest first. The format follow
   plug-in that returned invalid values could silence the voice until a restart.
 - **Python engine:** its processing thread now has the Windows audio priority, as in the native engine. Other
   programs could delay it enough to cause dropouts.
+- The Windows engine archive has `hushcore-engine.exe` at its top, as documented, and not in `engine\target\release`.
 - `run.bat` with an option works again when started from another folder.
 - **Python engine:** switching the noise suppression mode no longer clicks, and an invalid sample from the
   microphone no longer silences what follows.
