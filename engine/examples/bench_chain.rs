@@ -1,7 +1,7 @@
 //! Real-time cost of the full mono chain with every stage enabled.
 //!
 //! Runs 10 s of noise plus a 440 Hz tone at 48 kHz through `Chain::process` in 128- and
-//! 480-sample blocks, and prints the time per block and the real-time factor (processing time
+//! 480-sample blocks, once with Eco DSP and once with HQ AI, and prints the time per block and the real-time factor (processing time
 //! divided by audio time; 0.01 means 1% of one core).
 //!
 //! Run: cargo run --release --example bench_chain
@@ -30,8 +30,7 @@ fn main() {
         })
         .collect();
 
-    let settings = Settings {
-        ns_mode: "eco".into(),
+    let mut settings = Settings {
         eq_low_gain_db: 3.0,
         eq_mid_gain_db: -2.0,
         eq_high_gain_db: 2.0,
@@ -41,7 +40,8 @@ fn main() {
     };
 
     println!("hushcore chain, all stages enabled, {seconds} s at {SR} Hz, best of {REPS} runs");
-    for block in [128usize, 480] {
+    for (mode, block) in [("eco", 128usize), ("eco", 480), ("high", 128), ("high", 480)] {
+        settings.ns_mode = mode.into();
         let block_s = block as f64 / f64::from(SR);
         let blocks = n / block;
         let mut best = f64::INFINITY;
@@ -66,7 +66,7 @@ fn main() {
         let per_block_us = best * 1e6 / blocks as f64;
         let rtf = best / (n as f64 / f64::from(SR));
         println!(
-            "block {block:>4} ({:>5.2} ms): {per_block_us:>7.2} us/block, real-time factor {rtf:.5} ({:.3}% of one core)",
+            "{mode:>4} block {block:>4} ({:>5.2} ms): {per_block_us:>7.2} us/block, real-time factor {rtf:.5} ({:.3}% of one core)",
             block_s * 1e3,
             rtf * 100.0
         );

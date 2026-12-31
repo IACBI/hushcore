@@ -125,7 +125,8 @@ def start(command):
 
 def main():
     threading.Thread(target=status_loop, daemon=True).start()
-    emit("ready", version="fake-0.0.0")
+    capabilities = {} if os.environ.get("FAKE_ENGINE_IS_OLD") else {"hq_ai": True}
+    emit("ready", version="fake-0.0.0", **capabilities)
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

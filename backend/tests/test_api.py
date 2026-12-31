@@ -34,8 +34,9 @@ FAKE_ENGINE = os.path.join(BACKEND_DIR, "tests", "fake_engine.py")
 class FakeAudioProcessor:
     """Stands in for the real audio engine so tests need no audio hardware."""
 
-    def __init__(self, settings):
+    def __init__(self, settings, engine_command=None):
         self.settings = settings
+        self.engine_command = engine_command
         self.running = threading.Event()
         self.calls = []
         self.vst_plugin = None
@@ -142,7 +143,7 @@ def test_health_is_public(app_env):
     anon = TestClient(app_env.app)
     resp = anon.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "version": "0.0.99"}
+    assert resp.json() == {"status": "ok", "version": "0.1.0"}
 
 
 def test_api_path_does_not_fall_through_to_index(api):
@@ -760,16 +761,6 @@ def test_enabling_vst_reaches_python_when_it_already_runs_as_the_fallback(native
     assert "update_settings" in python.calls
 
 
-def test_auto_mode_stays_native_when_the_hq_ai_model_does_not_load(native_api, api, app_env, monkeypatch):
-    # Installed, but FakeAudioProcessor.df_available is False: the model could not be loaded.
-    monkeypatch.setattr(app_env.importlib.util, "find_spec", lambda name: object())
-    app_env.engine_mode = "auto"
-    app_env._python_engine = None
-    app_env.processor = app_env._create_engine("native")
-    assert api.post("/api/settings", json={"key": "ns_mode", "value": "high"}).status_code == 200
-    assert app_env._engine_name(app_env.processor) == "native"
-
-
 def test_exit_does_not_wait_for_a_hung_start(app_env, tmp_path, monkeypatch):
     monkeypatch.setattr(app_env, "EXIT_TIMEOUT_S", 0.2)
     release = threading.Event()
@@ -851,18 +842,16 @@ def test_backend_starts_with_the_native_engine_when_portaudio_finds_no_sound_ser
     assert app_env._engine_name(app_env.processor) == "native"
 
 
-def test_auto_mode_uses_python_for_hq_ai_only_when_it_is_installed(native_api, api, app_env, monkeypatch):
+def test_hq_ai_runs_in_the_native_engine_unless_a_plugin_needs_python(native_api, api, app_env):
     assert api.post("/api/engine", json={"engine": "auto"}).json()["active"] == "native"
-    monkeypatch.setattr(app_env, "_hq_ai_available", lambda: False)
     api.post("/api/settings", json={"key": "ns_mode", "value": "high"})
     assert api.get("/api/engine").json()["active"] == "native"
-
-    api.post("/api/settings", json={"key": "ns_mode", "value": "eco"})
-    monkeypatch.setattr(app_env, "_hq_ai_available", lambda: True)
-    api.post("/api/settings", json={"key": "ns_mode", "value": "high"})
+    app_env._python_engine = None
+    api.post("/api/settings", json={"key": "vst_enabled", "value": True})
     assert api.get("/api/engine").json()["active"] == "python"
-    # An explicit choice of the native engine wins; it runs Eco DSP instead.
-    assert api.post("/api/engine", json={"engine": "native"}).json()["active"] == "native"
+    assert app_env.processor.engine_command == app_env._native_command(), "the Python engine borrows HQ AI from it"
+    api.post("/api/settings", json={"key": "vst_enabled", "value": False})
+    assert api.get("/api/engine").json()["active"] == "native"
 
 
 def test_stop_waits_for_an_engine_switch(api, app_env):

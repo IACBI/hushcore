@@ -17,6 +17,7 @@ import sounddevice as sd
 
 import virtual_device
 from config import DEFAULT_SETTINGS
+from hq_ai import HqAiProcess
 
 try:
     from pedalboard import VST3Plugin
@@ -707,7 +708,8 @@ class AudioProcessor:
     LIMITER_RELEASE_MS = 100.0
     CPU_SMOOTHING = 0.1
 
-    def __init__(self, settings):
+    def __init__(self, settings, engine_command=None):
+        """`engine_command` starts the native engine, which computes HQ AI. Without it HQ AI is not available."""
         self.settings = settings
         self._lifecycle_lock = threading.RLock()
         self.running = threading.Event()
@@ -724,6 +726,7 @@ class AudioProcessor:
         self._vst = _VstSlot()
         self._loaded_vst_path = ""
 
+        self._engine_command = engine_command
         self.deep_filter = None
         self._init_deep_filter()
 
@@ -776,17 +779,13 @@ class AudioProcessor:
         self._clip_hold = 0
 
     def _init_deep_filter(self):
+        if self._engine_command is None:
+            logger.info("HQ AI needs the native engine; Eco DSP is used instead.")
+            return
         try:
-            from deepfilter import DeepFilterStream
-            self.deep_filter = DeepFilterStream()
-            logger.info("DeepFilterNet loaded.")
-        except ImportError as e:
-            if e.name in ("libdf", "torch", "df"):
-                logger.info("HQ AI is not installed; Eco DSP is used instead.")
-            else:
-                logger.exception("HQ AI is installed but does not load; Eco DSP is used instead.")
-        except Exception:
-            logger.exception("HQ AI is installed but does not load; Eco DSP is used instead.")
+            self.deep_filter = HqAiProcess(self._engine_command)
+        except (OSError, ValueError) as e:
+            logger.warning("This native engine has no HQ AI; Eco DSP is used instead: %s", e)
 
     @property
     def vst_plugin(self):
@@ -959,6 +958,8 @@ class AudioProcessor:
 
     def _start_locked(self):
         cfg = self._snapshot()
+        if self.deep_filter is None:
+            self._init_deep_filter()  # it failed in the last session
         input_idx = self._find_device_idx(cfg["input_device"], is_input=True)
         output_idx = self._find_device_idx(cfg["output_device"], is_input=False)
         monitor_idx = self._find_monitor_idx(cfg["monitor_device"]) if cfg["monitor_enabled"] else None
@@ -1066,8 +1067,12 @@ class AudioProcessor:
             thread, self.processor_thread = self.processor_thread, None
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=1.0)
+                deep_filter = self.deep_filter
+                if thread.is_alive() and deep_filter is not None:
+                    deep_filter.kill()  # in case the thread waits for it
+                    thread.join(timeout=1.0)
                 if thread.is_alive():
-                    logger.warning("Processing thread did not exit within 1 s.")
+                    logger.warning("Processing thread did not exit in time.")
                     self._stuck_thread = thread
 
             # The last levels would otherwise stay on the dashboard as if audio were still flowing.
@@ -1278,7 +1283,7 @@ class AudioProcessor:
             new = self._suppress(self._ns_next, x, cfg)
         except Exception:
             # Only HQ AI raises. Dropping it also tells the dashboard that Eco DSP is running.
-            logger.exception("DeepFilterNet failed; using Eco DSP until HushCore is restarted.")
+            logger.exception("HQ AI failed; using Eco DSP until the engine is started again.")
             self.deep_filter = None
             self._ns_path, self._ns_next = "eco", None
             return self._suppress("eco", x, cfg)

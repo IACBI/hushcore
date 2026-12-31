@@ -54,7 +54,6 @@ impl Processor {
         let snapshot = self.controller.settings();
         self.chain.apply(&snapshot);
         self.applied_generation = generation;
-        self.shared.chain_latency_samples.store(self.chain.latency_samples(), Relaxed);
     }
 
     /// Processes one packet of `frames` mono frames. `fill(offset, dst)` writes frames
@@ -75,8 +74,10 @@ impl Processor {
             if self.shared.monitor_active.load(Relaxed) {
                 push_all(&mut self.monitor_out, &self.mono_out[..n]);
             }
+            self.chain.finish();
             done += n;
         }
+        self.shared.chain_latency_samples.store(self.chain.latency_samples(), Relaxed);
         self.shared.proc_ns.fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
         self.shared.proc_frames.fetch_add(frames as u64, Relaxed);
         if let Ok(mut mailbox) = self.shared.mailbox.try_lock() {
@@ -175,6 +176,20 @@ mod tests {
         // The input meter shows the microphone level: 20 * log10(0.1), whatever the gain is.
         let input_rms = shared.mailbox.lock().unwrap().input_rms_db;
         assert!((input_rms + 20.0).abs() < 0.01, "input_rms {input_rms} is not the pre-gain level");
+    }
+
+    #[test]
+    fn the_network_runs_after_the_audio_is_passed_on() {
+        let (mut p, _out, _) = processor(8192, 480);
+        let hq = Settings { ns_mode: "high".into(), ..Settings::default() };
+        p.controller.set_settings(hq.clone());
+        p.packet(480, ramp);
+        assert!(!p.chain.finish(), "packet left the network's work to the next packet");
+        // The chain alone leaves it to its caller.
+        let mut chain = Chain::new(48_000);
+        chain.apply(&hq);
+        chain.process(&[0.1; 480], &mut [0.0; 480]);
+        assert!(chain.finish());
     }
 
     #[test]

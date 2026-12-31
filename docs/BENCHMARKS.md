@@ -11,30 +11,23 @@ platform; its numbers are in each `engine` job log.
 | --- | --- | --- |
 | 128 samples (2.67 ms) | 9.45 µs | 0.354 % of one core |
 | 480 samples (10 ms) | 30.86 µs | 0.309 % of one core |
+| 480 samples, HQ AI instead of Eco DSP | 0.36 to 0.63 ms | 4 to 6 % of one core |
 
-## HQ AI (DeepFilterNet)
+## HQ AI (DeepFilterNet 3)
 
-Synthesised speech with white noise at 10 dB, 8 s, through the Python engine without gate and compressor.
-SI-SDR is the ratio of voice to everything else; higher is better. Core i5-11400H, PyTorch 2.16.0 (CPU).
+Synthesised speech with white noise at 10 dB, 8 s, without gate and compressor. SI-SDR is the ratio of voice to
+everything else; higher is better. Core i5-11400H.
 
-| Processing | SI-SDR | Added delay | Time per 10 ms frame, median / 99 % |
-| --- | --- | --- | --- |
-| Noisy input | 9.9 dB | | |
-| Eco DSP | 16.7 dB | 5 ms | 0.4 / 1.0 ms |
-| HQ AI, frame by frame with `enhance()` (before) | 1.2 dB | 0 ms | about 8 ms |
-| HQ AI, streaming (now) | 19.0 dB | 30 ms | 6.6 / 9.3 ms |
-| Whole file through the library, for reference | 19.0 dB | | |
-
-The HQ AI times are for frames that arrive every 10 ms, in the Windows audio scheduler class, on a PC with other
-programs open. The same frames in alternating 0.6 s slices, 880 per row:
-
-| Scheduling | Frames over 10 ms | Furthest behind real time |
+| Processing | SI-SDR | Time per 10 ms frame |
 | --- | --- | --- |
-| Normal priority (before) | 7 % | 93 ms |
-| "Pro Audio" class, critical priority (now) | under 1 % | 3 ms |
+| Noisy input | 9.9 dB | |
+| Eco DSP | 16.7 dB | 0.03 ms |
+| HQ AI in the engine | 19.0 dB | 0.4 ms |
+| The same through the `denoise` pipe | 19.0 dB | 0.4 ms (99 %: 0.6 ms) |
+| PyTorch 2.16.0, frame by frame (used before) | 19.0 dB | 3.7 to 4.0 ms |
+| DeepFilterNet's own Rust program | 19.1 dB | 0.8 ms |
 
-This processor is close to the minimum for HQ AI. On a slower one the **CPU** readout approaches 100 % and the
-voice drops out; Eco DSP needs a tenth of the time.
+The engine's output differs from PyTorch's by 3.5e-8 RMS at a signal level of 9.7e-2.
 
 ## End-to-end engine (Windows, real hardware)
 
@@ -46,16 +39,21 @@ voice drops out; Eco DSP needs a tenth of the time.
 | 3 × 15 s | 35.6 ms (247 trim drops) | not recorded | 0 |
 | 5 s, before the fill fix | 35.2 ms | 0.7 % / 1.2 % | 0 |
 | 15 s while a Docker build finished, before the fill fix | 44.3 ms | 0.5 % / 0.6 % | 3 (cushion grew) |
+| 5 × 9 s, Eco DSP | 30.3 ms | 0.4 % / 0.6 % | 0 in four runs, 3 in one |
+| 5 × 9 s, HQ AI | 65.0 ms | 5.9 % / 9.1 % | 0 in four runs, 30 in one |
+| 8 s exclusive mode (3.33 ms periods), Eco DSP | 15.3 ms | 0.7 % / 0.9 % | 0 |
+| 8 s exclusive mode, HQ AI | 50.0 ms | 6.0 % / 8.7 % | 0 |
 
 Runs marked *before the fill fix* reported the ring fill before the render callback's take, which
 counted the frames just handed to the device twice; the estimate now uses the time-average queue
 depth (the midpoint before and after each callback), about half a render period (5 ms) lower. The
-start phase (where the render instant falls between capture packets) moves the result by up to
+start phase (where the render instant falls between capture packets) decides whether the ring runs dry in the
+first seconds, as in the two runs with xruns above, and moves the result by up to
 half a capture packet; the smoothed-margin trim keeps that bound, where the old policy allowed a
 full packet.
 
 The running estimate is capture period + render period + ring fill + the DSP chain's look-ahead
-(255 samples, 5.3 ms at 48 kHz, for the noise suppressor's STFT); the start-up figure in `started` leaves out the
+(255 samples, 5.3 ms at 48 kHz, for the STFT of Eco DSP; 1920 samples, 40 ms, for HQ AI with 10 ms packets); the start-up figure in `started` leaves out the
 look-ahead. The virtual device adds its own period on top (about 10 ms on Windows).
 
 ## Engine comparison (measured for v0.0.2)

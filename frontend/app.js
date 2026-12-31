@@ -41,7 +41,6 @@ let lastSaveErrorAt = 0;
 let changeCount = 0;
 const changedAt = new Map();
 let reloadTimer = 0;
-let nsModeWrites = 0; // unanswered; loading the HQ AI model takes seconds
 let powerPending = null; // status text while a start is on its way
 let refreshing = false;
 let vstBusy = false;
@@ -402,20 +401,13 @@ function renderEffectTabs() {
     }
 }
 
-async function setNSMode(mode) {
-    nsModeWrites += 1;
-    await changeSetting('ns_mode', mode);
-    // The next metrics tell which engine runs now; until then the old ones are still shown.
-    setTimeout(() => {
-        nsModeWrites -= 1;
-        renderNoiseInfo();
-    }, 300);
+function setNSMode(mode) {
+    return changeSetting('ns_mode', mode);
 }
 
 function hqAiActive() {
     return Boolean(
-        settings.ns_mode === 'high' && live && live.engine === 'python' && live.df_available
-        && live.sample_rate === HQ_AI_SAMPLE_RATE
+        settings.ns_mode === 'high' && live && live.df_available && live.sample_rate === HQ_AI_SAMPLE_RATE
     );
 }
 
@@ -427,19 +419,14 @@ function renderNoiseInfo() {
     } else if (settings.ns_mode === 'high') {
         short = 'Not in use';
         if (hqAiActive()) {
-            short = 'Active';
+            short = live.is_running ? 'Active' : 'Ready';
             text = 'HQ AI: DeepFilterNet runs on this computer’s CPU.';
         } else if (!live) {
             short = '--';
             text = 'Waiting for the audio engine.';
-        } else if (nsModeWrites > 0) {
-            short = 'Loading';
-            text = 'Switching to HQ AI...';
-        } else if (live.engine === 'native' && engineState && engineState.mode === 'native') {
-            text = 'Eco DSP is used instead: the Native engine has no HQ AI. Set the audio engine to Auto or Python.';
-        } else if (live.engine === 'native' || !live.df_available) {
-            const launcher = virtualDevice && virtualDevice.platform === 'windows' ? 'run.bat --ai' : './run.sh --ai';
-            text = `Eco DSP is used instead: HQ AI is not installed or did not load. “${launcher}” installs it.`;
+        } else if (!live.df_available) {
+            const launcher = virtualDevice && virtualDevice.platform === 'windows' ? 'run.bat --rebuild' : './run.sh --rebuild';
+            text = `Eco DSP is used instead: HQ AI needs an up-to-date native engine. “${launcher}” builds it if Rust is installed.`;
         } else {
             text = `Eco DSP is used instead: HQ AI needs 48 kHz, and the microphone runs at ${live.sample_rate / 1000} kHz.`;
         }
@@ -602,10 +589,10 @@ function onMetrics(m) {
     announceEvents(m);
 
     if (!before || before.engine !== m.engine) {
-        // The engine can change on its own: VST3, HQ AI, or a native engine that failed to start.
+        // The engine can change on its own: VST3, or a native engine that failed to start.
         loadEngine().catch((err) => console.error('Failed to load engine:', err));
     }
-    if (!before || before.engine !== m.engine || before.df_available !== m.df_available || before.sample_rate !== m.sample_rate) {
+    if (!before || ['engine', 'is_running', 'df_available', 'sample_rate'].some((key) => before[key] !== m[key])) {
         renderNoiseInfo();
         for (const c of RANGE_CONTROLS) if (c.key === strengthKey) renderRange(c);
         renderGainReview();
@@ -852,7 +839,6 @@ function renderEngineMode() {
         note = 'The native engine is not installed, so the Python engine is used.';
     } else if (engineState.active === 'python' && engineState.mode !== 'python') {
         if (settings.vst_enabled) note = 'The Python engine is running because a VST3 plugin is on.';
-        else if (settings.ns_mode === 'high' && engineState.mode === 'auto') note = 'The Python engine is running because HQ AI is on.';
         else note = 'The native engine could not start, so the Python engine is running.';
     }
     setText(dom.engineModeNote, note);

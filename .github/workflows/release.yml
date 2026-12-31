@@ -70,13 +70,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          7z a "hushcore-engine-$env:RELEASE_NAME-${{ matrix.name }}.zip" "engine\target\release\${{ matrix.binary }}" | Out-Null
+          7z a "hushcore-engine-$env:RELEASE_NAME-${{ matrix.name }}.zip" "engine\target\release\${{ matrix.binary }}" LICENSE "engine\models\deepfilternet3\LICENSE-DeepFilterNet" | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package (macOS, Linux)
         if: runner.os != 'Windows'
         run: |
           chmod +x "engine/target/release/${{ matrix.binary }}"
-          zip -qj "hushcore-engine-${RELEASE_NAME}-${{ matrix.name }}.zip" "engine/target/release/${{ matrix.binary }}"
+          zip -qj "hushcore-engine-${RELEASE_NAME}-${{ matrix.name }}.zip" "engine/target/release/${{ matrix.binary }}" LICENSE engine/models/deepfilternet3/LICENSE-DeepFilterNet
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: engine-${{ matrix.name }}

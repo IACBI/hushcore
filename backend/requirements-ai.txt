@@ -1,8 +1,0 @@
-# Optional HQ AI noise suppression (DeepFilterNet). run.bat --ai installs these.
-# Needs Python 3.10 or 3.11: deepfilterlib has no packages for newer versions.
-# To avoid CUDA builds, install the CPU-only PyTorch wheels first:
-#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-torch>=2.0
-torchaudio>=2.0
-# Exact, because backend/deepfilter.py runs the parts of this version's network itself.
-deepfilternet==0.5.6

@@ -1,5 +1,4 @@
 import asyncio
-import importlib.util
 import json
 import logging
 import os
@@ -32,7 +31,7 @@ from presets import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("hushcore")
 
-APP_VERSION = "0.0.99"
+APP_VERSION = "0.1.0"
 PUBLIC_API_PATHS = frozenset({"/api/health"})
 
 def _resolve_port():
@@ -211,7 +210,7 @@ def _resolve_engine_mode():
 
 # Runtime choice set by HUSHCORE_ENGINE or POST /api/engine. Never persisted.
 engine_mode = _resolve_engine_mode()
-# The Python engine loads DeepFilterNet when constructed, so it is built only when used.
+# Loading the Python engine takes a moment and needs PortAudio, so it is built only when used.
 _python_engine = None
 
 def _native_command():
@@ -224,19 +223,11 @@ def _native_command():
 def _engine_name(engine):
     return getattr(engine, "engine_name", ENGINE_PYTHON)
 
-def _hq_ai_available():
-    if _python_engine is not None:
-        return bool(_python_engine.df_available)
-    return all(importlib.util.find_spec(name) is not None for name in ("torch", "df"))
-
 def _desired_engine():
     if engine_mode == ENGINE_PYTHON:
         return ENGINE_PYTHON
-    # VST3 hosting and HQ AI exist only in the Python engine. HQ AI has a fallback in the native
-    # engine (Eco DSP), so an explicit choice of the native engine wins over it.
+    # Only the Python engine hosts VST3 plugins.
     if settings.get("vst_enabled"):
-        return ENGINE_PYTHON
-    if engine_mode == ENGINE_AUTO and settings.get("ns_mode") == "high" and _hq_ai_available():
         return ENGINE_PYTHON
     if _native_command() is None:
         if engine_mode == ENGINE_NATIVE:
@@ -260,7 +251,7 @@ def _create_engine(name):
             from audio_processor import AudioProcessor
         except Exception as e:  # sounddevice raises its own error type when PortAudio finds no sound server
             raise EngineUnavailableError(f"The Python audio engine is not available: {e}") from e
-        _python_engine = AudioProcessor(settings)
+        _python_engine = AudioProcessor(settings, _native_command())
     return _python_engine
 
 def _create_initial_engine():
@@ -302,10 +293,6 @@ def _switch_engine(target):
 
 def _reconcile_engine():
     """Switch to the engine that the current mode and settings call for. Caller holds settings_lock."""
-    if _desired_engine() == ENGINE_PYTHON:
-        # Whether the HQ AI model loads is known only once this engine exists. If it does not, the
-        # native engine may be the better choice after all.
-        _create_engine(ENGINE_PYTHON)
     return _switch_engine(_desired_engine())
 
 def _start_active_engine():
@@ -745,7 +732,7 @@ def _start_server():
 def _shut_down_audio():
     """Save the settings and stop the engine. Returns False if that takes longer than EXIT_TIMEOUT_S.
 
-    A start that hangs in an audio driver, or a model that is still loading, holds the locks this
+    A start that hangs in an audio driver, or a plugin that is still loading, holds the locks this
     needs. Neither may keep the app from exiting.
     """
     def clean_up():

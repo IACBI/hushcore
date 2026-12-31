@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub input_gain: f32,
     pub output_gain: f32,
-    pub ns_mode: String, // "off" | "eco" | "high" (high == eco until the native DeepFilterNet path lands)
+    pub ns_mode: String, // "off" | "eco" | "high" (HQ AI)
     pub ns_eco_strength: f32,
     pub ns_high_strength: f32,
     pub gate_enabled: bool,

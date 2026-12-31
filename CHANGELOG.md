@@ -5,6 +5,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
 ### Added
 
 - **Redesigned dashboard** with five themes (Midnight, Console, Velvet, Daylight, High contrast) or the
@@ -12,10 +14,13 @@ All notable changes to HushCore are listed here, newest first. The format follow
   with the keyboard and screen readers, and the layout adapts down to phone width. Text in every theme meets
   WCAG AA contrast, which `npm test` checks. Animations respect the reduced-motion setting.
 - The dashboard says when a setting was refused or could not be saved, and shows the value that is really in use.
-- HQ AI now runs with the audio engine on **Auto**: HushCore switches to the Python engine for it. Before, the
-  native engine kept running and silently used Eco DSP.
+- **HQ AI is part of the native engine.** The DeepFilterNet 3 network now runs inside the Rust engine, with the same
+  quality as the original in about a tenth of the time. PyTorch and DeepFilterNet are no longer installed, any
+  supported Python version works, and HQ AI no longer needs the Python engine. With a VST3 plug-in on, the Python
+  engine borrows it from the native one. The launchers build a new engine when the existing one has no HQ AI yet.
+  To get the disk space of PyTorch back, delete the `venv` folder; the next start creates it again.
 - VST3 plug-ins that only take stereo work, and on Windows the path may be a bundle folder.
-- CI runs HQ AI with its real network, so a PyTorch release that breaks it is noticed.
+- CI compares HQ AI with a recording made by the original network, on every platform.
 - CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests
   against the built dashboard.
 
@@ -26,8 +31,7 @@ All notable changes to HushCore are listed here, newest first. The format follow
   loudness you were used to.
 - Input gain, output gain, gate, compressor and limiter change smoothly within a block instead of in steps at
   its edges, which could click. The DSP reference files for the last three changed with it.
-- HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions. The launchers now
-  say so instead of failing during the installation.
+- The launchers no longer ask about HQ AI. `--ai` and `--no-ai` are still accepted and do nothing.
 - **The noise gate acts after noise suppression** in both engines and still listens to the microphone before it.
   Gated silence used to reset the suppressor's noise estimate, so the first 1.5 s of every phrase stayed noisy.
 - Settings are written to disk at most every 0.5 s while a slider moves, instead of once per step.
@@ -36,6 +40,7 @@ All notable changes to HushCore are listed here, newest first. The format follow
   longer allows Google Fonts or inline styles.
 - Changing a device while HushCore is stopped no longer starts the engine.
 - The Windows driver requires Windows 10 2004 or later, which it already needed to load.
+- The launchers build the dashboard again when its source is newer, for example after an update.
 - `--rebuild` renames an engine in `backend/bin`, which would otherwise hide the new build. The launchers create
   `venv` again when its Python was removed.
 
@@ -43,12 +48,13 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 - **HQ AI did not load** with current PyTorch releases, and HushCore used Eco DSP without saying why. When it did
   load, the network forgot everything after each 10 ms frame and made speech worse. It now matches the quality
-  of processing the whole recording, with 30 ms of extra latency.
+  of processing the whole recording.
 - **VST3 plug-ins were reset every 10 ms**, which cut off echoes and reverbs and made compressors start over.
   Loading a second plug-in or opening an editor also failed once HushCore had been idle for a while, and a
   plug-in that returned invalid values could silence the voice until a restart.
 - **Python engine:** its processing thread now has the Windows audio priority, as in the native engine. Other
-  programs could delay HQ AI enough to cause dropouts.
+  programs could delay it enough to cause dropouts.
+- `run.bat` with an option works again when started from another folder.
 - **Python engine:** switching the noise suppression mode no longer clicks, and an invalid sample from the
   microphone no longer silences what follows.
 - **Engine:** EQ, de-esser and exciter filters became unstable on microphones that run at 8 to 16 kHz.

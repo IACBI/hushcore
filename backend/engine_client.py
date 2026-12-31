@@ -158,7 +158,6 @@ class _RunningView:
 
 class NativeEngineClient:
     engine_name = "native"
-    df_available = False
     vst_plugin = None
     vst_failed = False
 
@@ -191,6 +190,8 @@ class NativeEngineClient:
         self._reconnecting = False
         self._reconnect_reason = None
         self._virtual_device = None
+        # Known once the engine has started. An engine from before HQ AI does not mention it.
+        self._hq_ai = True
 
         self.running = _RunningView(self)
 
@@ -199,6 +200,10 @@ class NativeEngineClient:
     def is_running(self):
         with self._cond:
             return self._is_running_locked()
+
+    @property
+    def df_available(self):
+        return self._hq_ai
 
     def start(self):
         with self._op_lock:
@@ -285,7 +290,7 @@ class NativeEngineClient:
             "gate_state": bool(status.get("gate_state", False)),
             "fft_data": [_finite_float(v, 0.0) for v in fft],
             "is_running": running,
-            "df_available": False,
+            "df_available": self._hq_ai,
             "vst_loaded": False,
             "vst_failed": False,
             "sample_rate": int(_finite_float(sample_rate, DEFAULT_SAMPLE_RATE)),
@@ -604,5 +609,6 @@ class NativeEngineClient:
                         self._start_error_at = time.monotonic()
                     logger.warning("Native engine notice: %s", message)
             elif kind == "ready":
+                self._hq_ai = event.get("hq_ai") is True
                 logger.info("Native engine ready (version %s)", event.get("version"))
             self._cond.notify_all()

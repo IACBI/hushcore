@@ -13,13 +13,13 @@ the results of the review done for the cross-platform release.
 | Linux virtual device | user session | none beyond the PipeWire/PulseAudio server | plain modules (loopback, null-sink, remap-source); no code runs in the server |
 | `hushcore-engine` | user | JSON lines on stdin from its parent only | command lines capped at 64 KiB; no panics reachable from protocol input; settings NaN-guarded and clamped; spawned with an argument list, no shell |
 | Backend (FastAPI) | user | `127.0.0.1` only | per-run random API key compared in constant time (HTTP and WebSocket); Host and Origin checks on every request, no CORS; CSP that allows only the app's own files plus one nonce for the key script, `nosniff`, same-origin resource policy, no referrer; at most 4 unauthenticated WebSockets; WebSocket messages capped at 64 KiB; preset names restricted; atomic file writes |
+| `hushcore-engine denoise` | user, child of the backend | audio frames on stdin from its parent only | fixed-size messages, no commands or paths; ends with its parent |
 | VST3 plug-ins | user, in the backend process | native code chosen by the user | only an absolute path to an existing `.vst3` file or bundle directory; resolved path logged; failing plug-ins are bypassed |
 | Install scripts | administrator / root | run once by the user | Windows: SHA256 manifest from the build checked before `pnputil`, catalog signature checked, test-signed packages need `-AllowTestSigned`; macOS: refuses writable or foreign-owned bundles, copies into a root-owned staging folder and checks that copy for symbolic links, `codesign --verify --deep --strict` before the bundle goes live; uninstallers are idempotent and locale-independent |
 
 HushCore sends no audio or telemetry anywhere. The dashboard loads nothing from other hosts: its font is
 part of the build, and the CSP blocks third-party requests. The backend itself only contacts `127.0.0.1`.
-Installing is different: the launcher downloads packages from PyPI, npm and crates.io, and the optional
-HQ AI components from PyTorch's package index. No credential, key or certificate is stored in the
+Installing is different: the launcher downloads packages from PyPI, npm and crates.io. No credential, key or certificate is stored in the
 repository, and the workflows use none: the driver's test certificate is created on the CI runner and
 discarded with it.
 

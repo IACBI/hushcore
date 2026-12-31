@@ -3,16 +3,13 @@
 #
 # Usage: ./run.sh [options]
 #   --rebuild   Rebuild the dashboard and the native engine even when they already exist.
-#   --ai        Install the optional HQ AI components (PyTorch, DeepFilterNet) without asking.
-#   --no-ai     Never ask about the HQ AI components.
 #   --help      Show this help and exit.
 #
-# Without options: the dashboard is built only when backend/static is missing, venv is created
+# Without options: the dashboard is built when backend/static is missing or older than frontend, venv is created
 # once (and again when its Python no longer runs), backend/requirements.txt is installed again only
-# when it changes, and every start in an interactive shell asks whether to install HQ AI until
-# DeepFilterNet is installed.
-# The native audio engine is built with cargo only when no engine binary exists yet, or with
-# --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
+# when it changes.
+# The native audio engine is built with cargo only when no engine binary exists yet or the existing
+# one is from before HQ AI was part of it, or with --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
 # hushcore-engine.old-N after a successful build. Without Rust the Python engine is used.
 set -euo pipefail
 
@@ -20,16 +17,12 @@ ENGINE_NAME="hushcore-engine"
 VENV_PY="venv/bin/python"
 
 FLAG_REBUILD=0
-FLAG_AI=0
-FLAG_NOAI=0
 
 usage() {
     cat <<'EOF'
-Usage: ./run.sh [--rebuild] [--ai] [--no-ai] [--help]
+Usage: ./run.sh [--rebuild] [--help]
 
   --rebuild   Rebuild the dashboard and the native engine even when they already exist.
-  --ai        Install the optional HQ AI components (PyTorch, DeepFilterNet) without asking.
-  --no-ai     Never ask about the HQ AI components.
   --help      Show this help and exit.
 EOF
 }
@@ -43,8 +36,8 @@ for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
         --rebuild) FLAG_REBUILD=1 ;;
-        --ai) FLAG_AI=1 ;;
-        --no-ai) FLAG_NOAI=1 ;;
+        # Shortcuts made for older versions may still pass these.
+        --ai|--no-ai) echo "HQ AI is part of the native engine now, so $arg is not needed any more." ;;
         *)
             echo "[ERROR] Unknown option: $arg" >&2
             echo 'Run "./run.sh --help" to see the available options.' >&2
@@ -52,10 +45,6 @@ for arg in "$@"; do
             ;;
     esac
 done
-
-if [ "$FLAG_AI" = 1 ] && [ "$FLAG_NOAI" = 1 ]; then
-    fail "--ai and --no-ai cannot be used together."
-fi
 
 cd "$(dirname "$0")"
 
@@ -84,22 +73,6 @@ build_dashboard() {
     cd ..
 }
 
-ai_supports_python() {
-    "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)"
-}
-
-install_ai_components() {
-    echo "Installing PyTorch..."
-    if [ "$(uname -s)" = "Linux" ]; then
-        # The CPU index avoids the large CUDA build. macOS wheels are CPU builds already.
-        "$VENV_PY" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu || return 1
-    else
-        "$VENV_PY" -m pip install torch torchaudio || return 1
-    fi
-    echo "Installing DeepFilterNet..."
-    "$VENV_PY" -m pip install -r backend/requirements-ai.txt || return 1
-}
-
 # Runs it instead of looking for the file: venv breaks when the Python it was made from is removed,
 # and an interrupted creation leaves one without pip.
 venv_works() {
@@ -108,6 +81,13 @@ venv_works() {
 
 engine_present() {
     [ -f "backend/bin/$ENGINE_NAME" ] || [ -f "engine/target/release/$ENGINE_NAME" ]
+}
+
+# An engine that has HQ AI ends without an error here, because its input is empty.
+engine_is_old() {
+    local engine="engine/target/release/$ENGINE_NAME"
+    [ ! -f "backend/bin/$ENGINE_NAME" ] || engine="backend/bin/$ENGINE_NAME"
+    [ -f "$engine" ] && ! "$engine" denoise </dev/null >/dev/null 2>&1
 }
 
 # The backend prefers backend/bin, so an engine there would hide the one just built.
@@ -137,6 +117,9 @@ echo
 echo "[1/3] Dashboard"
 if [ "$FLAG_REBUILD" = 1 ] || [ ! -f backend/static/index.html ]; then
     build_dashboard
+elif ! python3 scripts/dashboard_is_current.py; then
+    echo "The dashboard in backend/static is older than its source."
+    (build_dashboard) || echo "[WARNING] The dashboard could not be built again. The older one is used, which may not know every feature."
 else
     echo "Already built in backend/static. Use --rebuild to build it again."
 fi
@@ -146,7 +129,7 @@ echo "[2/3] Python environment"
 if ! venv_works; then
     if [ -d venv ]; then
         echo "The virtual environment in venv does not work, for example because its Python was removed."
-        echo "Deleting and creating it again. If you had installed the HQ AI components, install them again."
+        echo "Deleting and creating it again."
     fi
     echo "Creating virtual environment in venv..."
     python3 -m venv --clear venv || fail "Could not create the virtual environment in venv. On Debian or Ubuntu install python3-venv."
@@ -166,36 +149,13 @@ if ! "$VENV_PY" -c "import sounddevice" >/dev/null 2>&1; then
 fi
 
 echo
-echo "HQ AI components (optional)"
-if [ "$FLAG_NOAI" = 0 ]; then
-    install_ai=0
-    if "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1 && [ "$FLAG_AI" = 0 ]; then
-        :
-    elif ! ai_supports_python; then
-        echo "HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions."
-        echo "Eco DSP noise suppression works with this Python. To use HQ AI, install Python 3.11, delete the"
-        echo "venv folder and start HushCore with Python 3.11 as python3."
-    elif [ "$FLAG_AI" = 1 ]; then
-        install_ai=1
-    elif ! "$VENV_PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >/dev/null 2>&1; then
-        echo "PyTorch and DeepFilterNet are not installed. Eco DSP noise suppression works without them."
-        echo "The download is large. Pass --ai to install without this question, or --no-ai to skip it."
-        if [ -t 0 ]; then
-            answer=""
-            read -r -p "Install the HQ AI components now? (y/N): " answer || true
-            case "$answer" in
-                y|Y) install_ai=1 ;;
-            esac
-        fi
-    fi
-    if [ "$install_ai" = 1 ]; then
-        install_ai_components || echo "[WARNING] HQ AI install failed. Continuing with Eco DSP."
-    fi
-fi
-
-echo
 echo "Native audio engine (optional)"
-if [ "$FLAG_REBUILD" = 1 ] || ! engine_present; then
+old_engine=0
+if engine_is_old; then
+    old_engine=1
+    echo "The native engine is from an older version without HQ AI."
+fi
+if [ "$FLAG_REBUILD" = 1 ] || [ "$old_engine" = 1 ] || ! engine_present; then
     if command -v cargo >/dev/null 2>&1; then
         echo "Building the native engine with cargo (release)..."
         # The backend looks in engine/target, whatever CARGO_TARGET_DIR or a cargo config says.
@@ -206,8 +166,9 @@ if [ "$FLAG_REBUILD" = 1 ] || ! engine_present; then
         fi
     elif engine_present; then
         echo "[WARNING] Rust (cargo) was not found, so the native engine was not rebuilt."
+        [ "$old_engine" = 0 ] || echo "[WARNING] HQ AI needs a new engine. Install Rust from https://rustup.rs/ or download the engine, see README.md."
     else
-        echo "Rust (cargo) was not found, so the Python engine will be used."
+        echo "Rust (cargo) was not found, so the Python engine will be used, without HQ AI."
         echo "Install Rust from https://rustup.rs/ to enable the native engine. This is optional."
     fi
 fi

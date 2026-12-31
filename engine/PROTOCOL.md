@@ -19,7 +19,7 @@ stderr is free-form logging. Every message is one JSON object on one line. Comma
 
 | event | fields |
 | --- | --- |
-| `ready` | `version`, emitted once at process start |
+| `ready` | `version`, `hq_ai` (true: this build has HQ AI, which runs at 48 kHz; engines from before HQ AI leave the field out), emitted once at process start |
 | `devices` | `inputs`, `outputs`: lists of `{ "name", "default": bool, "min_period_ms", "sample_rate" }`; `virtual_device`: `{ "installed": bool, "provider", "sink", "microphone", "detail" }` where `provider` is `windows-driver`, `macos-plugin`, `pipewire`, `pulseaudio`, `on-demand` or `none`, and `sink`/`microphone` are endpoint names or `null` |
 | `started` | `sample_rate`, `mode` (`"shared-low-latency"`, `"shared"` or `"exclusive"`), `input_period_ms`, `output_period_ms`, `latency_ms` |
 | `stopped` | |
@@ -29,4 +29,6 @@ stderr is free-form logging. Every message is one JSON object on one line. Comma
 
 Device failures never end in `stopped` on their own: the engine keeps reconnecting until told to stop.
 
-The backend maps `status` to the existing WebSocket payload and adds `is_running`, `df_available`, `vst_loaded`, `vst_failed`, `engine`.
+The backend maps `status` to the existing WebSocket payload and adds `is_running`, `df_available` (`hq_ai` of `ready`), `vst_loaded`, `vst_failed`, `engine`.
+
+`hushcore-engine denoise` speaks a different, binary protocol: it computes HQ AI for the Python engine. See `src/denoise.rs`.

@@ -2,8 +2,9 @@
 //! PulseAudio/PipeWire on Linux).
 //!
 //! Without arguments (or `serve`) it speaks the JSON-lines protocol on stdin/stdout (see PROTOCOL.md).
-//! Diagnostics: `devices`, `probe`, `virtual-device`, and `selftest <seconds> [shared|exclusive]`
-//! (output is always muted).
+//! `denoise` lends HQ AI to the Python engine (see denoise.rs).
+//! Diagnostics: `devices`, `probe`, `virtual-device`, and
+//! `selftest <seconds> [shared|exclusive] [output device] [off|eco|high]` (output is always muted).
 
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -21,12 +22,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None | Some("serve") => serve(),
+        Some("denoise") => denoise_cmd(),
         Some("devices") => devices_cmd(),
         Some("probe") => probe_cmd(),
         Some("virtual-device") => virtual_device_cmd(),
         Some("selftest") => selftest_cmd(&args[1..]),
         Some(other) => Err(anyhow!(
-            "unknown subcommand \"{other}\" (expected serve, devices, probe, virtual-device or selftest <seconds> [shared|exclusive])"
+            "unknown subcommand \"{other}\" (expected serve, denoise, devices, probe, virtual-device or selftest <seconds> [shared|exclusive])"
         )),
     };
     match result {
@@ -73,7 +75,7 @@ fn serve() -> Result<()> {
     ipc::spawn_reader(in_tx.clone()).context("cannot start stdin reader")?;
 
     let mut supervisor = Supervisor::new(Platform, Arc::new(Controller::default()), out_tx.clone(), in_tx);
-    let _ = out_tx.send(Event::Ready { version: ipc::ENGINE_VERSION });
+    let _ = out_tx.send(Event::Ready { version: ipc::ENGINE_VERSION, hq_ai: true });
 
     loop {
         let message = match supervisor.deadline() {
@@ -110,6 +112,13 @@ fn serve() -> Result<()> {
     drop(out_tx);
     let _ = writer.join();
     Ok(())
+}
+
+fn denoise_cmd() -> Result<()> {
+    // The caller's audio thread waits for every frame.
+    #[cfg(windows)]
+    let _priority = audio::PriorityGuard::enter_pro_audio();
+    hushcore_engine::denoise::serve(std::io::stdin().lock(), std::io::stdout().lock()).context("the pipe broke")
 }
 
 fn devices_event() -> Result<Event> {
@@ -189,15 +198,16 @@ fn parse_seconds(text: &str) -> Result<f64> {
 
 fn selftest_cmd(args: &[String]) -> Result<()> {
     let seconds = parse_seconds(
-        args.first().ok_or_else(|| anyhow!("usage: selftest <seconds> [shared|exclusive] [output device]"))?,
+        args.first().ok_or_else(|| anyhow!("usage: selftest <seconds> [shared|exclusive] [output device] [off|eco|high]"))?,
     )?;
     let mode = ipc::parse_mode(args.get(1).map_or("", String::as_str)).map_err(|e| anyhow!(e))?;
     let output = args.get(2).cloned().unwrap_or_default();
+    let ns_mode = args.get(3).cloned().unwrap_or_else(|| Settings::default().ns_mode);
 
     let _init = PlatformInit::new()?;
     let controller = Arc::new(Controller::default());
     // Output is muted twice: gain 0 in the settings, and the render thread writes silence (mute_output).
-    controller.set_settings(Settings { output_gain: 0.0, ..Settings::default() });
+    controller.set_settings(Settings { output_gain: 0.0, ns_mode, ..Settings::default() });
     let (tx, rx) = mpsc::channel::<Event>();
     let (control_tx, control_rx) = mpsc::channel::<Inbound>();
     let links = SessionLinks { events: tx, control: control_tx, session_id: 1 };
