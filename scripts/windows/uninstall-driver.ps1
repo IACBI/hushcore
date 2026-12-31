@@ -13,7 +13,8 @@
          g_RenderEndpointName and g_CaptureEndpointName in driver/windows/src/Miniport.cpp.
 
 .OUTPUTS
-    Exit codes: 0 success or nothing to remove; 1 unexpected error; 2 not elevated; 4 removal failed.
+    Exit codes: 0 success or nothing to remove (the output says when a reboot must finish the
+    removal); 1 unexpected error; 2 not elevated; 4 removal failed.
 #>
 [CmdletBinding()]
 param()
@@ -68,20 +69,34 @@ function Get-HushEndpointKeys {
     return $present
 }
 
+# Runs pnputil, shows its output, and returns the exit code. Windows PowerShell 5.1 turns redirected
+# stderr lines into terminating errors under 'Stop', which would skip the exit code checks.
+function Invoke-PnpUtil {
+    param([string[]]$Arguments)
+
+    $ErrorActionPreference = 'Continue'
+    & pnputil.exe @Arguments 2>&1 | ForEach-Object { Write-Host "  $_" }
+    return $LASTEXITCODE
+}
+
 try {
     if (-not (Test-Elevated)) {
         Write-Host 'This script must run from an elevated PowerShell (Run as administrator).' -ForegroundColor Red
         exit 2
     }
 
+    # ERROR_SUCCESS_REBOOT_REQUIRED: the removal worked and completes at the next start.
+    $rebootRequired = 3010
+    $rebootNeeded = $false
+
     $removedDevices = 0
     $devices = @(Get-HushDevices)
     foreach ($device in $devices) {
         Write-Host "removing device: $($device.InstanceId)"
-        $out = & pnputil.exe /remove-device $device.InstanceId 2>&1
-        $code = $LASTEXITCODE
-        $out | ForEach-Object { Write-Host "  $_" }
-        if ($code -ne 0) {
+        $code = Invoke-PnpUtil -Arguments '/remove-device', $device.InstanceId
+        if ($code -eq $rebootRequired) {
+            $rebootNeeded = $true
+        } elseif ($code -ne 0) {
             Write-Host "pnputil /remove-device failed with exit code $code." -ForegroundColor Red
             exit 4
         }
@@ -92,10 +107,10 @@ try {
     $packages = @(Get-HushDriverPackages)
     foreach ($package in $packages) {
         Write-Host "deleting driver package: $package"
-        $out = & pnputil.exe /delete-driver $package /uninstall /force 2>&1
-        $code = $LASTEXITCODE
-        $out | ForEach-Object { Write-Host "  $_" }
-        if ($code -ne 0) {
+        $code = Invoke-PnpUtil -Arguments '/delete-driver', $package, '/uninstall', '/force'
+        if ($code -eq $rebootRequired) {
+            $rebootNeeded = $true
+        } elseif ($code -ne 0) {
             Write-Host "pnputil /delete-driver failed for $package with exit code $code." -ForegroundColor Red
             exit 4
         }
@@ -120,6 +135,10 @@ try {
     Write-Host ''
     Write-Host ("removed {0} device instance(s), {1} driver package(s), {2} endpoint name key(s)." -f `
         $removedDevices, $removedPackages, $removedKeys)
+    if ($rebootNeeded) {
+        Write-Host 'Reboot to finish the removal of HushCore Virtual Audio.' -ForegroundColor Yellow
+        exit 0
+    }
     if ($leftoverDevices -gt 0 -or $leftoverPackages -gt 0 -or $leftoverKeys -gt 0) {
         Write-Host ("warning: {0} device(s), {1} package(s), {2} key(s) still present; a reboot may be required." -f `
             $leftoverDevices, $leftoverPackages, $leftoverKeys) -ForegroundColor Yellow

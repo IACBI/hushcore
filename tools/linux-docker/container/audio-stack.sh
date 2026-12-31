@@ -40,7 +40,7 @@ start_stack() {
     wireplumber >"$LOG_DIR/wireplumber.log" 2>&1 &
     pipewire-pulse >"$LOG_DIR/pipewire-pulse.log" 2>&1 &
     for _ in $(seq 1 200); do
-        if pactl info 2>/dev/null | grep -q 'Server Name:.*PipeWire'; then
+        if grep -q 'Server Name:.*PipeWire' <<<"$(pactl info 2>/dev/null)"; then
             echo "audio-stack: PipeWire $(pactl info | sed -n 's/^Server Version: //p') ready"
             return 0
         fi

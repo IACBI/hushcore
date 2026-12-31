@@ -10,13 +10,9 @@ PULSE_DEFAULT="$PULSE_DIR/default.pa"
 BEGIN_MARK="# >>> hushcore virtual microphone >>>"
 END_MARK="# <<< hushcore virtual microphone <<<"
 
-die() {
-    echo "uninstall-virtual-mic: $*" >&2
-    exit 1
-}
-
 if [ "$(id -u)" -eq 0 ]; then
-    die "run as your normal user, not root"
+    echo "uninstall-virtual-mic: run as your normal user, not root" >&2
+    exit 1
 fi
 
 pactl_ok() {
@@ -24,31 +20,46 @@ pactl_ok() {
 }
 
 # Unloads modules that create or remap the pair by name (on-demand or from PulseAudio's include).
+# Compares whole arguments, so a user's own "hushcore_sink2" or a loopback onto the pair is kept.
 unload_pulse_modules() {
-    local index args
-    while read -r index _ args; do
-        case "$args" in
-            *sink_name=hushcore_sink*|*source_name=hushcore_mic*)
+    local index name args
+    while read -r index name args; do
+        case "$name $args " in
+            "module-null-sink "*"sink_name=hushcore_sink "*|"module-remap-source "*"source_name=hushcore_mic "*)
                 pactl unload-module "$index" || true
                 ;;
         esac
     done < <(pactl list short modules 2>/dev/null)
 }
 
+# Returns 1 and keeps the included file when the block cannot be removed, because PulseAudio would
+# then look for a file that is gone. That includes marks that do not pair up: what belongs to the
+# user's own configuration is unknown then. `set -e` does not apply in here, as the caller uses ||.
 remove_pulse_include() {
-    if [ -f "$PULSE_DEFAULT" ] && grep -qxF "$BEGIN_MARK" "$PULSE_DEFAULT"; then
+    if [ -f "$PULSE_DEFAULT" ] && grep -qxF -e "$BEGIN_MARK" -e "$END_MARK" "$PULSE_DEFAULT"; then
         local tmp
-        tmp="$(mktemp "$PULSE_DIR/default.pa.XXXXXX")"
-        awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-            $0 == b { skip = 1; next }
-            $0 == e { skip = 0; next }
+        tmp="$(mktemp "$PULSE_DIR/default.pa.XXXXXX")" || return 1
+        if ! awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
+            $0 == b { if (skip) exit bad = 1; skip = 1; next }
+            $0 == e { if (!skip) exit bad = 1; skip = 0; next }
             !skip
-        ' "$PULSE_DEFAULT" >"$tmp"
-        mv "$tmp" "$PULSE_DEFAULT"
+            END { exit (bad || skip) }
+        ' "$PULSE_DEFAULT" >"$tmp"; then
+            rm -f "$tmp"
+            echo "uninstall-virtual-mic: the HushCore block in $PULSE_DEFAULT is damaged; the file was not" \
+                 "changed. Delete the lines between and including \"$BEGIN_MARK\" and \"$END_MARK\"," \
+                 "then run this again." >&2
+            return 1
+        fi
+        if ! mv "$tmp" "$PULSE_DEFAULT"; then
+            rm -f "$tmp"
+            echo "uninstall-virtual-mic: $PULSE_DEFAULT could not be changed" >&2
+            return 1
+        fi
         echo "uninstall-virtual-mic: removed the include block from $PULSE_DEFAULT"
     fi
     if [ -f "$PULSE_INCLUDE" ]; then
-        rm -f "$PULSE_INCLUDE"
+        rm -f "$PULSE_INCLUDE" || return 1
         echo "uninstall-virtual-mic: removed $PULSE_INCLUDE"
     fi
 }
@@ -66,16 +77,14 @@ remove_pipewire_drop_in() {
     fi
 }
 
-server_info="$(pactl info 2>/dev/null || true)"
-if pactl_ok && printf '%s\n' "$server_info" | grep -q 'Server Name:.*PipeWire'; then
-    remove_pipewire_drop_in
-else
-    if pactl_ok; then
-        unload_pulse_modules
-    fi
-    remove_pulse_include
-    remove_pipewire_drop_in
+# Both servers' files and modules, whichever runs now: pipewire-pulse accepts the same modules, and
+# the system may have switched servers since the install.
+status=0
+if pactl_ok; then
+    unload_pulse_modules
 fi
+remove_pulse_include || status=1
+remove_pipewire_drop_in
 
 if pactl_ok; then
     if pactl list short sinks | awk -F'\t' '$2 == "hushcore_sink" { found = 1 } END { exit !found }' ||
@@ -85,3 +94,4 @@ if pactl_ok; then
         echo "uninstall-virtual-mic: no HushCore devices are loaded"
     fi
 fi
+exit "$status"

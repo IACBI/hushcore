@@ -29,6 +29,10 @@ fi
 
 INVOKER="${SUDO_USER:-root}"
 SRC="${1:-$ROOT/dist/driver/macos/$PLUGIN_NAME}"
+# With a trailing slash, find and cp would follow a symbolic link given as the bundle itself.
+while [[ "$SRC" == */ && "$SRC" != / ]]; do
+  SRC="${SRC%/}"
+done
 DEST="$HAL_DIR/$PLUGIN_NAME"
 
 if [[ ! -d "$SRC" ]]; then
@@ -39,7 +43,7 @@ fi
 # Fail closed: coreaudiod loads whatever is installed here, so the source must not be
 # modifiable by anyone other than its owner, and must not contain symbolic links.
 if [[ -n "$(find "$SRC" -type l -print -quit)" ]]; then
-  echo "install-plugin: refusing $SRC: it contains symbolic links" >&2
+  echo "install-plugin: refusing $SRC: it is or contains a symbolic link" >&2
   exit 1
 fi
 if [[ -n "$(find "$SRC" \( -perm -020 -o -perm -002 \) -print -quit)" ]]; then
@@ -58,7 +62,12 @@ STAGE="$(mktemp -d "$HAL_DIR/.hushcore-stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 chown root:wheel "$STAGE"
 chmod 700 "$STAGE"
-cp -R "$SRC" "$STAGE/$PLUGIN_NAME"
+cp -RP "$SRC" "$STAGE/$PLUGIN_NAME"
+# The source may have changed since the first check. Nobody but root can change the staged copy.
+if [[ -n "$(find "$STAGE/$PLUGIN_NAME" -type l -print -quit)" ]]; then
+  echo "install-plugin: staged bundle contains symbolic links; nothing installed" >&2
+  exit 1
+fi
 chown -R root:wheel "$STAGE/$PLUGIN_NAME"
 chmod -R u=rwX,go=rX "$STAGE/$PLUGIN_NAME"
 if ! codesign --verify --deep --strict "$STAGE/$PLUGIN_NAME"; then
@@ -76,7 +85,7 @@ if ! launchctl kickstart -kp system/com.apple.audio.coreaudiod >/dev/null 2>&1; 
 fi
 
 has_device() {
-  system_profiler SPAudioDataType 2>/dev/null | grep -Fq "$1:"
+  grep -Fq "$1:" <<<"$(system_profiler SPAudioDataType 2>/dev/null)"
 }
 
 deadline=$((SECONDS + WAIT_SECONDS))

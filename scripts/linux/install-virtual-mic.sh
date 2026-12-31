@@ -29,12 +29,13 @@ command -v pactl >/dev/null 2>&1 || die "pactl not found; install pulseaudio-uti
 # Prints "pipewire" or "pulseaudio". Runs in a subshell, so it reports failure by status, not by exit.
 server_kind() {
     local info
-    info="$(pactl info 2>/dev/null || true)"
+    # pactl translates its labels; the check below needs the English ones.
+    info="$(LC_ALL=C pactl info 2>/dev/null || true)"
     if [ -z "$info" ]; then
         echo "no PulseAudio or PipeWire server is reachable; log in to your desktop session first" >&2
         return 1
     fi
-    if printf '%s\n' "$info" | grep -q 'Server Name:.*PipeWire'; then
+    if grep -q 'Server Name:.*PipeWire' <<<"$info"; then
         echo pipewire
     else
         echo pulseaudio
