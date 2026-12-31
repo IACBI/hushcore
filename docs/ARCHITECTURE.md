@@ -52,17 +52,29 @@ Gains that change from block to block (input, output, gate, compressor, limiter)
 inside the block, because a step at a block edge is audible as a click. The limiter reaches the gain it needs
 by the first sample that would pass its ceiling, so it needs no look-ahead delay.
 
-HQ AI (`backend/deepfilter.py`) runs DeepFilterNet one 10 ms frame at a time and keeps the network's memory
-between frames; the library's own `enhance()` starts from an empty memory on every call and is meant for
-whole recordings. The network looks ahead three frames, so its output is 30 ms late, and the gate waits the
-same time before it closes. VST3 plug-ins also keep their state between frames. A plug-in that refuses mono
-gets the voice on both channels, and its two outputs are averaged. The plug-in framework ties loading, resetting
-and editors to the first thread that used it, so one thread that lives as long as the backend does all three.
+HQ AI (`engine/src/dsp/hq`) is the network of DeepFilterNet 3, implemented in the engine itself. The ready-made
+runtimes did not fit: PyTorch needs about ten times as long per frame and a large download, and DeepFilterNet's
+own Rust library allocates memory and can panic while it processes audio. The weights are part of the program;
+`engine/models/deepfilternet3/export.py` made them from the original model, together with the recording that
+the tests compare against.
+
+The network works on 10 ms frames and looks ahead, which makes its output 30 ms late. The engine passes finished
+audio on before it runs the network for the next frame, so the time the network takes cannot cause a dropout;
+this and packets that are not whole frames add 10 to 20 ms. The gate waits as long as the audio does. When the
+suppressor changes, the new one runs unheard until its first sound is through, and then both are cross-faded.
+
+The Python engine has no network of its own. It starts the native engine a second time as
+`hushcore-engine denoise` and sends it one frame after the other over a pipe (`backend/hq_ai.py`). If that process
+fails, Eco DSP takes over.
+
+VST3 plug-ins keep their state between frames. A plug-in that refuses mono gets the voice on both channels, and
+its two outputs are averaged. The plug-in framework ties loading, resetting and editors to the first thread that
+used it, so one thread that lives as long as the backend does all three.
 
 ## Backend and dashboard
 
 The backend picks the engine. In `auto` it runs the native one, and the Python one while a VST3 plug-in is
-on, while HQ AI is selected and installed, or when no native engine is available. A new engine is created
+on or when no native engine is available. A new engine is created
 before the old one is stopped, so a failed switch leaves the working engine in place.
 
 The dashboard sends each setting over the WebSocket and receives an acknowledgement that says whether it was

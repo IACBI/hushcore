@@ -419,7 +419,7 @@ function renderNoiseInfo() {
     } else if (settings.ns_mode === 'high') {
         short = 'Not in use';
         if (hqAiActive()) {
-            short = 'Active';
+            short = live.is_running ? 'Active' : 'Ready';
             text = 'HQ AI: DeepFilterNet runs on this computer’s CPU.';
         } else if (!live) {
             short = '--';
@@ -592,7 +592,7 @@ function onMetrics(m) {
         // The engine can change on its own: VST3, or a native engine that failed to start.
         loadEngine().catch((err) => console.error('Failed to load engine:', err));
     }
-    if (!before || before.engine !== m.engine || before.df_available !== m.df_available || before.sample_rate !== m.sample_rate) {
+    if (!before || ['engine', 'is_running', 'df_available', 'sample_rate'].some((key) => before[key] !== m[key])) {
         renderNoiseInfo();
         for (const c of RANGE_CONTROLS) if (c.key === strengthKey) renderRange(c);
         renderGainReview();

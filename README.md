@@ -22,11 +22,11 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 ### Features
 
 - **Own virtual microphone** on Windows, macOS and Linux, installed and removed with one script per platform. See [docs/VIRTUAL_DEVICE.md](docs/VIRTUAL_DEVICE.md).
-- **Noise suppression** in three modes: **Off**, **Eco DSP** (spectral subtraction, no AI dependencies) and **HQ AI** (DeepFilterNet, optional).
+- **Noise suppression** in three modes: **Off**, **Eco DSP** (spectral subtraction, no AI) and **HQ AI** (the DeepFilterNet 3 neural network, built into the native engine).
 - **Studio FX rack**: noise gate, 3-band EQ, compressor, de-esser, harmonic vocal exciter and peak limiter.
 - **VST3 host**: load any `.vst3` plugin through [pedalboard](https://github.com/spotify/pedalboard) and open its own editor from the dashboard.
 - **Presets**: four built-in presets, plus your own saved to `backend/user_presets.json`.
-- **Native audio engine**: a real-time Rust engine (WASAPI on Windows, Core Audio on macOS, PulseAudio/PipeWire on Linux) runs the DSP chain when it is available. The Python engine takes over when a VST3 plugin is on, when HQ AI is selected and installed, or when the native engine is missing. On our Windows test PC (Realtek microphone, shared low-latency mode, 10 ms periods) the estimated latency averaged about 36 ms and CPU load about 0.7 %. Exclusive mode (Windows only) measured 17 ms and the Python engine 54 ms on the same PC. Measurements and conditions are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); your numbers depend on the audio driver.
+- **Native audio engine**: a real-time Rust engine (WASAPI on Windows, Core Audio on macOS, PulseAudio/PipeWire on Linux) runs the DSP chain when it is available. The Python engine takes over when a VST3 plugin is on or the native engine is missing. On our Windows test PC (Realtek microphone, shared low-latency mode, 10 ms periods) the estimated latency averaged about 36 ms and CPU load about 0.7 %. Exclusive mode (Windows only) measured 17 ms and the Python engine 54 ms on the same PC. Measurements and conditions are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); your numbers depend on the audio driver.
 - **Self-healing audio**: unplugging a device, a sample-rate change, sleep and resume, or an audio service restart make the engine reconnect on its own; clock drift between the microphone and the virtual device is corrected sample by sample.
 - **Latency control** (Python engine): buffer size of 64, 128, 256 or 512 samples, or `auto`.
 - **Live status**: sample rate, estimated latency, CPU load, input and output meters, gate state and a clip indicator, with a spectrum, pulse or 3D cascade visualizer.
@@ -40,12 +40,11 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 - Python 3.10 or newer, on `PATH`.
 - Node.js 20.19+ or 22.12+ (Node 21 is not supported), only to build the dashboard. If `backend\static\index.html` already exists, the build is skipped and Node is not needed.
 - The HushCore virtual device, to pass the processed voice to other apps (see Installation). On Linux, `libportaudio2` for the Python engine, and `libpulse-dev` and `pkg-config` to build the native one.
-- Optional, for the native engine: [Rust](https://rustup.rs/) (stable). Without it HushCore uses the Python engine. Or download the engine for your platform from the project's GitHub release and place it in `backend/bin`:
+- Optional, for the native engine: [Rust](https://rustup.rs/) (stable). Without it HushCore uses the Python engine and has no HQ AI. Or download the engine for your platform from the project's GitHub release and place it in `backend/bin`:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` contains `hushcore-engine.exe`; put it at `backend\bin\hushcore-engine.exe`.
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, and Linux: `hushcore-engine-<tag>-linux-x64.zip`. Both contain `hushcore-engine`; put it at `backend/bin/hushcore-engine`.
 
   The release binaries are not signed or notarized yet (see [docs/SIGNING.md](docs/SIGNING.md)).
-- Optional, for HQ AI: Python 3.10 or 3.11 (DeepFilterNet has no packages for newer versions), PyTorch and DeepFilterNet, which is a large download. HQ AI runs only at 48 kHz; at other sample rates it uses Eco DSP.
 
 ### Installation
 
@@ -60,14 +59,11 @@ It does the following:
 1. Builds the dashboard into `backend\static`. This happens only when that folder is missing or you pass `--rebuild`.
 2. Creates `venv`, or creates it again when its Python was removed, and installs `backend\requirements.txt`. Packages are installed again only when that file changes.
 3. Builds the native engine with `cargo` if Rust is installed and no engine binary exists yet. Without Rust it continues with the Python engine.
-4. If DeepFilterNet is not installed, asks whether to install the HQ AI components.
-5. Starts the backend and opens `http://127.0.0.1:8000`.
+4. Starts the backend and opens `http://127.0.0.1:8000`.
 
 | Option | Effect |
 | --- | --- |
 | `--rebuild` | Rebuild the dashboard and the native engine even when they already exist. An engine in `backend/bin` is renamed to `hushcore-engine.old-N` so that the new build is used. |
-| `--ai` | Install the HQ AI components without asking |
-| `--no-ai` | Never ask about the HQ AI components |
 | `--help` | Show usage and exit |
 
 Then install the virtual device once:
@@ -98,7 +94,7 @@ Physical mic -> HushCore -> HushCore Sink
 
 If a device disappears while the engine runs, the dashboard shows **Reconnecting to the audio device...** and the engine reopens the devices as soon as they are back.
 
-**Noise suppression.** Eco DSP is always available. HQ AI needs DeepFilterNet, the Python engine and a 48 kHz sample rate. With the audio engine on **Auto**, HushCore switches to the Python engine for it; if you force **Native**, or DeepFilterNet is missing or fails, Eco DSP is used instead. The **HQ AI** readout shows whether it is active. It adds 30 ms of latency and needs a fast processor: a Core i5-11400H spends about 7 ms of every 10 ms on it. If the **CPU** readout stays near 100 %, use Eco DSP.
+**Noise suppression.** Eco DSP is always available. HQ AI removes more noise; it needs the native engine and a 48 kHz sample rate, and otherwise Eco DSP is used instead. With a VST3 plugin on, the Python engine borrows it from the native one. The **HQ AI** readout shows whether it is active. Compared with Eco DSP it adds about 35 ms of latency, and it uses about 5 % of one core of a Core i5-11400H. If you update HushCore and keep an older engine, run `run.bat --rebuild` or `./run.sh --rebuild` once.
 
 **Signal chain.** input gain, noise suppression, noise gate, de-esser, EQ, compressor, exciter, VST3 plugin, limiter, output gain.
 
@@ -147,7 +143,7 @@ CI builds and tests the engine on Windows, macOS and Linux, builds the Windows d
 
 ### License
 
-MIT. © 2026 𝓐.𝓒.𝓑. See `LICENSE` for details.
+MIT. © 2026 𝓐.𝓒.𝓑. See `LICENSE` for details. The weights of the HQ AI network come from [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) by Hendrik Schröter (MIT or Apache-2.0, see `engine/models/deepfilternet3/LICENSE-DeepFilterNet`).
 
 [⬆ Back to top](#top)
 
@@ -164,11 +160,11 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 ### Özellikler
 
 - **Kendi sanal mikrofonu**: Windows, macOS ve Linux'ta her platform için tek bir betikle kurulur ve kaldırılır. Bkz. [docs/VIRTUAL_DEVICE.md](docs/VIRTUAL_DEVICE.md).
-- **Gürültü engelleme**, üç modda: **Off** (kapalı), **Eco DSP** (spektral çıkarma, yapay zeka bağımlılığı yok) ve **HQ AI** (DeepFilterNet, isteğe bağlı).
+- **Gürültü engelleme**, üç modda: **Off** (kapalı), **Eco DSP** (spektral çıkarma, yapay zeka yok) ve **HQ AI** (yerel motorun içindeki DeepFilterNet 3 sinir ağı).
 - **Studio FX rafı**: gürültü kapısı (gate), 3 bantlı EQ, kompresör, de-esser, harmonik vokal exciter ve tepe sınırlayıcı (limiter).
 - **VST3 barındırma**: herhangi bir `.vst3` eklentisini [pedalboard](https://github.com/spotify/pedalboard) ile yükleyin ve eklentinin kendi editörünü panelden açın.
 - **Hazır ayarlar**: dört yerleşik ön ayar ve kendi kaydettiğiniz ayarlar (`backend/user_presets.json`).
-- **Yerel ses motoru**: kullanılabilir olduğunda ses zincirini gerçek zamanlı bir Rust motoru çalıştırır (Windows'ta WASAPI, macOS'ta Core Audio, Linux'ta PulseAudio/PipeWire). Bir VST3 eklentisi açıldığında, HQ AI kuruluyken seçildiğinde ya da yerel motor bulunmadığında Python motoru devralır. Test bilgisayarımızda (Realtek mikrofon, paylaşımlı düşük gecikmeli mod, 10 ms periyotlar) tahmini gecikme ortalama yaklaşık 36 ms, CPU yükü yaklaşık %0,7 oldu. Aynı bilgisayarda exclusive mod (yalnızca Windows) 17 ms, Python motoru 54 ms ölçüldü. Ölçümler ve koşullar [docs/BENCHMARKS.md](docs/BENCHMARKS.md) dosyasında; sizin değerleriniz ses sürücünüze bağlıdır.
+- **Yerel ses motoru**: kullanılabilir olduğunda ses zincirini gerçek zamanlı bir Rust motoru çalıştırır (Windows'ta WASAPI, macOS'ta Core Audio, Linux'ta PulseAudio/PipeWire). Bir VST3 eklentisi açıldığında ya da yerel motor bulunmadığında Python motoru devralır. Test bilgisayarımızda (Realtek mikrofon, paylaşımlı düşük gecikmeli mod, 10 ms periyotlar) tahmini gecikme ortalama yaklaşık 36 ms, CPU yükü yaklaşık %0,7 oldu. Aynı bilgisayarda exclusive mod (yalnızca Windows) 17 ms, Python motoru 54 ms ölçüldü. Ölçümler ve koşullar [docs/BENCHMARKS.md](docs/BENCHMARKS.md) dosyasında; sizin değerleriniz ses sürücünüze bağlıdır.
 - **Kendini toparlayan ses**: aygıtın çıkarılması, örnekleme hızının değişmesi, uyku ve uyanma ya da ses servisinin yeniden başlaması durumunda motor aygıtlara kendisi yeniden bağlanır. Mikrofon ile sanal aygıt arasındaki saat kayması örnek örnek düzeltilir.
 - **Gecikme kontrolü** (Python motoru): 64, 128, 256 veya 512 örneklik tampon boyutu ya da `auto`.
 - **Canlı durum**: örnekleme hızı, tahmini gecikme, CPU yükü, giriş ve çıkış ölçerleri, gate durumu, kırpma göstergesi ve spektrum, pulse ya da 3D cascade görselleştiricisi.
@@ -182,12 +178,11 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 - Python 3.10 veya daha yeni, `PATH` içinde.
 - Node.js 20.19+ ya da 22.12+ (Node 21 desteklenmez); yalnızca paneli derlemek için gerekir. `backend\static\index.html` zaten varsa derleme atlanır ve Node gerekmez.
 - İşlenmiş sesi diğer uygulamalara aktarmak için HushCore sanal aygıtı (bkz. Kurulum). Linux'ta Python motoru için `libportaudio2`, yerel motoru derlemek için `libpulse-dev` ve `pkg-config`.
-- İsteğe bağlı, yerel motor için: [Rust](https://rustup.rs/) (stable). Rust yoksa HushCore Python motorunu kullanır. Ya da motoru platformunuza uygun olarak projenin GitHub sürümünden indirip `backend/bin` klasörüne koyabilirsiniz:
+- İsteğe bağlı, yerel motor için: [Rust](https://rustup.rs/) (stable). Rust yoksa HushCore Python motorunu kullanır ve HQ AI çalışmaz. Ya da motoru platformunuza uygun olarak projenin GitHub sürümünden indirip `backend/bin` klasörüne koyabilirsiniz:
   - Windows: `hushcore-engine-<tag>-windows-x64.zip` içinde `hushcore-engine.exe` bulunur; `backend\bin\hushcore-engine.exe` olarak koyun.
   - macOS: `hushcore-engine-<tag>-macos-universal.zip`, Linux: `hushcore-engine-<tag>-linux-x64.zip`. İkisinde de `hushcore-engine` bulunur; `backend/bin/hushcore-engine` olarak koyun.
 
   Sürüm ikilileri henüz imzalanmış ya da notarize edilmiş değildir (bkz. [docs/SIGNING.md](docs/SIGNING.md)).
-- İsteğe bağlı HQ AI için Python 3.10 veya 3.11 (DeepFilterNet'in daha yeni sürümler için paketi yok), PyTorch ve DeepFilterNet; büyük bir indirmedir. HQ AI yalnızca 48 kHz'de çalışır, diğer örnekleme hızlarında Eco DSP kullanılır.
 
 ### Kurulum
 
@@ -202,14 +197,11 @@ Bu dosya şunları yapar:
 1. Paneli `backend\static` klasörüne derler. Bu yalnızca klasör yoksa ya da `--rebuild` verildiğinde yapılır.
 2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve `backend\requirements.txt` dosyasını yükler. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur.
 3. Rust kuruluysa ve henüz motor ikilisi yoksa yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
-4. DeepFilterNet kurulu değilse HQ AI bileşenlerini kurmak isteyip istemediğinizi sorar.
-5. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
+4. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
 
 | Seçenek | Etkisi |
 | --- | --- |
 | `--rebuild` | Panel ve yerel motor zaten varsa bile ikisini de yeniden derler. `backend/bin` içindeki motorun adını `hushcore-engine.old-N` yapar; böylece yeni derleme kullanılır. |
-| `--ai` | HQ AI bileşenlerini sormadan kurar |
-| `--no-ai` | HQ AI bileşenleri hakkında hiç sormaz |
 | `--help` | Kullanım bilgisini gösterip çıkar |
 
 Ardından sanal aygıtı bir kez kurun:
@@ -240,7 +232,7 @@ Physical mic -> HushCore -> HushCore Sink
 
 Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio device...** yazısını gösterir ve aygıt geri geldiğinde motor ona yeniden bağlanır.
 
-**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI için DeepFilterNet, Python motoru ve 48 kHz örnekleme hızı gerekir. Ses motoru **Auto** ayarındaysa HushCore bunun için Python motoruna kendisi geçer. **Native** seçerseniz ya da DeepFilterNet yoksa veya hata verirse yerine Eco DSP çalışır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. 30 ms gecikme ekler ve hızlı bir işlemci ister: Core i5-11400H her 10 ms'nin yaklaşık 7 ms'sini buna harcar. **CPU** göstergesi %100'e yakın kalıyorsa Eco DSP kullanın.
+**Gürültü engelleme.** Eco DSP her zaman kullanılabilir. HQ AI gürültüyü daha iyi temizler; yerel motoru ve 48 kHz örnekleme hızını ister, bunlar yoksa yerine Eco DSP çalışır. Bir VST3 eklentisi açıkken Python motoru HQ AI'ı yerel motordan ödünç alır. **HQ AI** göstergesinden etkin olup olmadığını görebilirsiniz. Eco DSP'ye göre yaklaşık 35 ms gecikme ekler ve Core i5-11400H'de tek çekirdeğin yaklaşık %5'ini kullanır. HushCore'u güncelleyip eski motoru kullanmaya devam ediyorsanız bir kez `run.bat --rebuild` ya da `./run.sh --rebuild` çalıştırın.
 
 **Sinyal zinciri.** Giriş kazancı, gürültü engelleme, gate, de-esser, EQ, kompresör, exciter, VST3 eklentisi, limiter, çıkış kazancı.
 
@@ -289,6 +281,6 @@ CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsün�
 
 ### Lisans
 
-MIT Lisansı ile dağıtılır. © 2026 𝓐.𝓒.𝓑. Ayrıntılar için `LICENSE` dosyasına bakın.
+MIT Lisansı ile dağıtılır. © 2026 𝓐.𝓒.𝓑. Ayrıntılar için `LICENSE` dosyasına bakın. HQ AI ağının ağırlıkları Hendrik Schröter'in [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) projesinden gelir (MIT veya Apache-2.0, bkz. `engine/models/deepfilternet3/LICENSE-DeepFilterNet`).
 
 [⬆ Başa Dön](#top)

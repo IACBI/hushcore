@@ -2,7 +2,7 @@
 //!
 //! Hendrik Schröter et al., "DeepFilterNet: Perceptually Motivated Real-Time Speech Enhancement" (2023),
 //! <https://github.com/Rikorose/DeepFilterNet>. The weights are theirs (MIT or Apache-2.0, see
-//! `models/deepfilternet3/LICENSE`); this is a new implementation that neither allocates nor panics, so it
+//! `models/deepfilternet3/LICENSE-DeepFilterNet`); this is a new implementation that neither allocates nor panics, so it
 //! can run on the audio thread. An encoder feeds two decoders: one gives a gain per frequency band, the other
 //! a short filter per bin for the lower part of the spectrum, where voices have their harmonics.
 //!
