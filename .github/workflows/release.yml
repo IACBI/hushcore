@@ -70,8 +70,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          7z a "hushcore-engine-$env:RELEASE_NAME-${{ matrix.name }}.zip" "engine\target\release\${{ matrix.binary }}" LICENSE "engine\models\deepfilternet3\LICENSE-DeepFilterNet" | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Unlike 7z, this puts the files at the top of the archive.
+          Compress-Archive -DestinationPath "hushcore-engine-$env:RELEASE_NAME-${{ matrix.name }}.zip" `
+              -Path "engine\target\release\${{ matrix.binary }}", LICENSE, "engine\models\deepfilternet3\LICENSE-DeepFilterNet"
       - name: Package (macOS, Linux)
         if: runner.os != 'Windows'
         run: |
@@ -230,7 +231,7 @@ jobs:
           unzip -q "hushcore-${RELEASE_NAME}-${{ matrix.name }}.zip"
           cd "hushcore-${RELEASE_NAME}-${{ matrix.name }}"
           if [ "$RUNNER_OS" = Windows ]; then
-            cmd //c run.bat < /dev/null > launcher.log 2>&1 &
+            cmd //c '.\run.bat' < /dev/null > launcher.log 2>&1 &
           else
             ./run.sh < /dev/null > launcher.log 2>&1 &
           fi

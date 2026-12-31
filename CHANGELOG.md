@@ -57,6 +57,7 @@ All notable changes to HushCore are listed here, newest first. The format follow
   plug-in that returned invalid values could silence the voice until a restart.
 - **Python engine:** its processing thread now has the Windows audio priority, as in the native engine. Other
   programs could delay it enough to cause dropouts.
+- The Windows engine archive has `hushcore-engine.exe` at its top, as documented, and not in `engine\target\release`.
 - `run.bat` with an option works again when started from another folder.
 - **Python engine:** switching the noise suppression mode no longer clicks, and an invalid sample from the
   microphone no longer silences what follows.
