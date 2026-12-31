@@ -6,7 +6,7 @@ HushCore has four parts that build independently:
 | --- | --- | --- | --- |
 | `engine/` | Rust | `hushcore-engine` | Windows (WASAPI), macOS (Core Audio), Linux (PulseAudio API, PipeWire or PulseAudio server) |
 | `backend/` + `frontend/` | Python 3.10+, JavaScript (Vite) | FastAPI app + dashboard in `backend/static` | all |
-| `driver/windows/` | C++ (WDK) | `HushCoreAudio.sys/.inf/.cat` | Windows 10/11 x64, ARM64 |
+| `driver/windows/` | C++ (WDK) | `HushCoreAudio.sys/.inf/.cat` | Windows 10 2004 or later, Windows 11; x64, ARM64 |
 | `driver/macos/` | C | `HushCoreAudio.driver` | macOS 11+, universal |
 | `driver/linux/` | config | PipeWire drop-in / PulseAudio script | Linux |
 
@@ -18,11 +18,11 @@ cargo build --release --locked --manifest-path engine/Cargo.toml
 python -m venv venv
 venv/bin/pip install -r backend/requirements-dev.txt     # Windows: venv\Scripts\pip
 venv/bin/python -m pytest backend/tests -q
-cd frontend && npm ci && npm run build
+cd frontend && npm ci && npm test && npm run build
 ```
 
-`run.bat` (Windows) and `run.sh` (macOS, Linux) do all of this on first start and then launch the
-backend on `http://127.0.0.1:8000`.
+`run.bat` (Windows) and `run.sh` (macOS, Linux) build the dashboard and the engine, create `venv` on first
+start, and then launch the backend on `http://127.0.0.1:8000`. They do not run the tests.
 
 Engine diagnostics, all with output muted where audio runs:
 
@@ -100,12 +100,14 @@ bash tools/linux-docker/run.sh
 | Job | Runner | What it proves |
 | --- | --- | --- |
 | `no-third-party-audio` | ubuntu | no source refers to third-party virtual audio software |
-| `backend` | ubuntu, Python 3.10 and 3.12 | API, engine client, device rules |
-| `frontend` | ubuntu | dashboard builds |
+| `backend` | ubuntu, Python 3.10 and 3.12 | API, engine client, DSP, device rules, dashboard under its CSP |
+| `frontend` | ubuntu | theme contrast and visualizer tests, dashboard builds |
+| `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages |
+| `driver-rings` | ubuntu | loopback ring logic of the Windows driver and the macOS plug-in |
 | `engine` | windows, macos-14, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark |
 | `linux-e2e` | ubuntu-24.04 + Docker | audio reaches HushCore Microphone; reconnect; cleanup |
 | `windows-driver` | windows-2022 | driver builds for x64 and ARM64 (test-signed), InfVerif passes on both |
-| `macos-plugin` | macos-14 | plug-in builds, installs into coreaudiod, runs the loopback test (buffer-delivery check only if the runner has no microphone permission), uninstalls |
+| `macos-plugin` | macos-14 | plug-in builds, installs into coreaudiod, runs the loopback test (delivery check only when the recording is silent, as without microphone permission), uninstalls |
 
 Hardware-only checks (a real unplug, sleep/resume, a test-signed driver on a VM) are listed in
 [VIRTUAL_DEVICE.md](VIRTUAL_DEVICE.md#manual-release-checks). What CI does not prove is listed in the

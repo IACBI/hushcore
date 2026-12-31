@@ -3,6 +3,66 @@
 All notable changes to HushCore are listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Redesigned dashboard** with five themes (Midnight, Console, Velvet, Daylight, High contrast) or the
+  system's light/dark setting. Meters and spectrum sit in one stage at the top, effects are in tabs that work
+  with the keyboard and screen readers, and the layout adapts down to phone width. Text in every theme meets
+  WCAG AA contrast, which `npm test` checks. Animations respect the reduced-motion setting.
+- The dashboard says when a setting was refused or could not be saved, and shows the value that is really in use.
+- HQ AI now runs with the audio engine on **Auto**: HushCore switches to the Python engine for it. Before, the
+  native engine kept running and silently used Eco DSP.
+- CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests
+  against the built dashboard.
+
+### Changed
+
+- **Input gain is applied once in the native engine.** It was applied twice, so a gain of 2.0 raised the level
+  by 12 dB instead of 6 dB. If you had set a gain other than 1.0, set it again.
+- **The noise gate acts after noise suppression** in both engines and still listens to the microphone before it.
+  Gated silence used to reset the suppressor's noise estimate, so the first 1.5 s of every phrase stayed noisy.
+- Settings are written to disk at most every 0.5 s while a slider moves, instead of once per step.
+- The dashboard's visualizer requests no animation frames while the engine is stopped.
+- The dashboard loads nothing from other hosts. Its font is part of the build and the content security policy no
+  longer allows Google Fonts or inline styles.
+- Changing a device while HushCore is stopped no longer starts the engine.
+- The Windows driver requires Windows 10 2004 or later, which it already needed to load.
+- `--rebuild` renames an engine in `backend/bin`, which would otherwise hide the new build. The launchers create
+  `venv` again when its Python was removed.
+
+### Fixed
+
+- **Engine:** EQ, de-esser and exciter filters became unstable on microphones that run at 8 to 16 kHz.
+- **Engine:** devices with more than two channels, or 24- and 32-bit exclusive formats, are requested in the
+  extensible format that Windows requires.
+- **Engine:** a stream whose driver stops signalling is noticed and reconnected on Windows and Linux; a server
+  that does not answer no longer hangs the engine on Linux. An output that takes seconds to wake up, such as a
+  Bluetooth headset, is given that time.
+- **Engine:** the monitor never plays into HushCore Sink, which sent the voice to other apps twice. On Linux the
+  engine no longer captures its own output.
+- **Backend:** an engine that stopped reading its input could block the whole backend; a failed engine switch left
+  no engine running; a damaged preset file was overwritten by the next save.
+- **Python engine:** Eco DSP distorted the voice at sample rates such as 44.1 kHz, and its filters became unstable
+  at low sample rates.
+- **Backend:** starting on a port that is in use now ends with a message, and an audio driver that hangs no longer
+  keeps HushCore from exiting.
+- **Backend:** VST3 hosting works when the Python engine was already running because the native one had failed.
+- **Windows driver:** audio from an earlier run could be replayed, frames were lost at pause, and the reported
+  position could be ahead of the copied audio.
+- **macOS plug-in:** changing the sample rate restarts both devices, and frames that are overwritten while being
+  read come back as silence.
+- **Installers:** a first Windows install could stop although the package had been added; a device whose driver
+  could not be bound is removed again; the Linux uninstaller removes both servers' files, leaves a damaged
+  `default.pa` unchanged, and unloads only HushCore's own modules.
+- **Launchers:** the native engine is built where the backend looks for it, also when `CARGO_TARGET_DIR` is set.
+
+### Security
+
+- `serde_json` updated past RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+- GitHub Actions are pinned to commits. CORS and the development-server origin are gone from the backend.
+
 ## [0.0.99] - 2026-10-16
 
 ### Added

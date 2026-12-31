@@ -34,10 +34,34 @@ pub fn probe() -> Result<Vec<String>>;
 pub struct Session;                      // start / set_monitor / diagnostics / stop
 ```
 
-Backends feed audio through `core::Processor` (capture side: gain, chain, ring push, metrics) and
+Backends feed audio through `core::Processor` (capture side: DSP chain, ring push, metrics) and
 drain it through `core::RingRenderer` (render side: overflow discard, drift slew, underrun
 padding). Those two types hold the real-time policy, so the drift and xrun behaviour is identical
 on every platform and covered by the same unit tests.
+
+## Signal chain
+
+Both engines run the same order: input gain, gate detector, noise suppression, gate gain, de-esser, 3-band
+EQ, compressor, exciter, limiter, output gain. The Python engine hosts the VST3 plug-in before the limiter.
+
+The gate measures the microphone before the noise suppressor, so its threshold refers to the level the
+input meter shows at unity gain, but it mutes after it. Gated silence in front of the suppressor would reset
+its noise estimate and leave the start of every phrase unsuppressed.
+
+## Backend and dashboard
+
+The backend picks the engine. In `auto` it runs the native one, and the Python one while a VST3 plug-in is
+on, while HQ AI is selected and installed, or when no native engine is available. A new engine is created
+before the old one is stopped, so a failed switch leaves the working engine in place.
+
+The dashboard sends each setting over the WebSocket and receives an acknowledgement that says whether it was
+applied, so a rejected value is reverted on screen. Settings are written to disk at most every 0.5 s while a
+slider moves, and on exit. Commands to the native engine go through a writer thread, so an engine that stops
+reading cannot block the backend.
+
+Themes are sets of the same colour tokens in `frontend/themes.css`; `npm test` checks that every theme defines
+all of them and meets WCAG AA contrast. The visualizer requests no animation frames while the engine is
+stopped.
 
 ## Virtual device per platform
 
@@ -58,7 +82,7 @@ OS, and no custom kernel/user-space channel exists to attack.
 
 The engine detects the virtual device (`virtual_device` in the `devices` event) and, when the
 output request is empty, prefers `HushCore Sink`. On Linux, when the persistent config is not
-installed, the engine creates the pair on demand through `pactl` and removes it when it quits;
+installed, the engine creates the pair on demand through the server's client API and removes it when it quits;
 pairs left behind by a crash are found by name and reused, never duplicated.
 
 ## Failure handling
@@ -66,7 +90,7 @@ pairs left behind by a crash are found by name and reused, never duplicated.
 | Event | Behaviour |
 | --- | --- |
 | Device unplugged, invalidated, sample-rate change, sleep/resume, audio service restart | the backend reports a device failure; the supervisor in `main.rs` tears the session down, emits `reconnecting`, and retries the last `start` with backoff (250 ms doubling to 2 s) until it succeeds or the backend sends `stop` |
-| Underrun / overrun / clock drift | handled in `core::RingRenderer`: silence padding, oldest-sample discard, one-sample slew; counted in `xruns` |
+| Underrun / overrun / clock drift | handled in `core::RingRenderer`: silence padding, oldest-sample discard, one-sample slew; `xruns` counts the first two, not the slews |
 | Permission denied (macOS microphone TCC, Linux portal) | `error` with an actionable message, no retry storm (fatal for that start) |
 | Engine crash | backend sees EOF, restarts the engine on the next start; the engine holds no system state except the Linux on-demand modules, which are reused by name |
 | Backend crash | stdin EOF → engine stops streams and exits; Linux on-demand modules are unloaded |
@@ -82,7 +106,8 @@ Every decision uses the **margin**: frames queued beyond what the render callbac
 - **Underrun:** margin < 0 → play what is there, hold the last sample one frame, pad silence.
 - **Slow capture clock:** margin below the adaptive cushion → hold one sample (stretch by one frame).
 - **Fast capture clock / unlucky start phase:** *smoothed* margin above `cushion + target + capture/2`
-  → skip one sample. Smoothing hides the sawtooth that unequal capture/render periods put on the
+  → skip one sample. With a cushion the bound is `cushion + target + capture`, or the hold and the skip
+  would undo each other under jitter. Smoothing hides the sawtooth that unequal capture/render periods put on the
   instantaneous margin, so mismatched periods do not trigger corrections.
 - **Overflow (stall, burst):** margin above `cushion + target + 4 × capture` → drop the oldest
   frames down to `target`.
