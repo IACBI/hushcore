@@ -1,537 +1,460 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="midnight">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="HushCore: local real-time microphone noise suppression, noise gate, EQ and compression with live metrics and HushCore virtual microphone routing.">
-    <meta name="theme-color" content="#060609">
-    <meta name="color-scheme" content="dark">
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23060609'/%3E%3Cpath d='M6 16h4l3-7 4 14 3-7h6' fill='none' stroke='%2300f2fe' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-    <title>HUSHCORE | Local Real-Time Mic Enhancement</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700;800&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <meta name="theme-color" content="#0c1322">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c1322'/%3E%3Cpath d='M6 16h4l3-7 4 14 3-7h6' fill='none' stroke='%233fd0e6' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <title>HushCore</title>
+    <!-- Sets the saved theme before the first paint. Served as is from public/assets. -->
+    <script src="/assets/theme.js"></script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="glow-orb orb-purple" aria-hidden="true"></div>
-    <div class="glow-orb orb-cyan" aria-hidden="true"></div>
-
-    <div class="app-container mode-simple" id="app-wrapper">
+    <div class="app mode-simple" id="app-wrapper">
         <header class="app-header">
-            <div class="logo-area">
-                <h1>HUSH<span>CORE</span></h1>
-                <span class="tagline">Local Mic Processor</span>
-            </div>
-
-            <div class="status-panel">
-                <div class="view-mode-container">
-                    <span class="view-mode-label" id="view-mode-label">VIEW</span>
-                    <div class="view-mode-selector" role="group" aria-labelledby="view-mode-label">
-                        <button id="view-mode-simple" class="view-btn active" type="button" aria-pressed="true">EASY</button>
-                        <button id="view-mode-adv" class="view-btn" type="button" aria-pressed="false">ADVANCED</button>
-                    </div>
+            <h1 class="wordmark">HushCore</h1>
+            <div class="header-tools">
+                <div class="segmented" role="group" aria-label="View">
+                    <button id="view-mode-simple" type="button" aria-pressed="true">Easy</button>
+                    <button id="view-mode-adv" type="button" aria-pressed="false">Advanced</button>
                 </div>
-
-                <div class="status-item">
-                    <span class="status-label">ENGINE</span>
-                    <span id="engine-status" class="status-value status-stopped">STOPPED</span>
-                </div>
-
-                <div class="status-item">
-                    <span class="status-label">AI ENGINE</span>
-                    <span id="ai-status" class="status-value status-unavailable">UNAVAILABLE</span>
-                </div>
-
-                <button id="power-btn" class="power-button" type="button">START ENGINE</button>
+                <button id="theme-btn" class="btn" type="button" popovertarget="theme-menu">Theme</button>
+                <fieldset id="theme-menu" class="theme-menu" popover>
+                    <legend class="sr-only">Theme</legend>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="system">
+                        <span class="swatch" data-theme="midnight" aria-hidden="true"><span class="swatch-half" data-theme="daylight"></span><i></i><i></i><i></i></span>
+                        <span class="theme-name">Match system</span>
+                        <span class="theme-desc">Midnight or Daylight</span>
+                    </label>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="midnight">
+                        <span class="swatch" data-theme="midnight" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="theme-name">Midnight</span>
+                        <span class="theme-desc">Deep blue, cyan signal</span>
+                    </label>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="console">
+                        <span class="swatch" data-theme="console" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="theme-name">Console</span>
+                        <span class="theme-desc">Graphite and lamp amber</span>
+                    </label>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="velvet">
+                        <span class="swatch" data-theme="velvet" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="theme-name">Velvet</span>
+                        <span class="theme-desc">Plum and rose</span>
+                    </label>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="daylight">
+                        <span class="swatch" data-theme="daylight" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="theme-name">Daylight</span>
+                        <span class="theme-desc">Light, brushed metal</span>
+                    </label>
+                    <label class="theme-option">
+                        <input type="radio" name="theme" value="contrast">
+                        <span class="swatch" data-theme="contrast" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="theme-name">High contrast</span>
+                        <span class="theme-desc">Black, white and yellow</span>
+                    </label>
+                </fieldset>
             </div>
         </header>
 
-        <main class="dashboard-grid">
+        <main>
+            <!-- The signal: microphone level on the left, what others hear on the right. -->
+            <section class="stage" id="stage" aria-labelledby="stage-title">
+                <h2 id="stage-title" class="sr-only">Signal</h2>
+                <div class="stage-head">
+                    <p id="engine-status" class="stage-state" role="status">Stopped</p>
+                    <button id="power-btn" class="power-button" type="button">Start</button>
+                </div>
 
-            <!-- LEFT COLUMN: ROUTING, METERS & GAINS -->
-            <section class="dash-column">
-                <div class="glass-card">
-                    <div class="card-header">
-                        <h2>Audio Routing</h2>
-                        <button id="refresh-devices-btn" class="icon-btn" type="button" aria-label="Refresh devices" title="Refresh devices">
-                            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+                <div class="stage-signal">
+                    <div class="meter">
+                        <span class="meter-label" id="input-meter-label">In</span>
+                        <div id="input-meter" class="meter-track" role="meter" aria-labelledby="input-meter-label" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Silent">
+                            <div id="input-meter-fill" class="meter-fill"></div>
+                            <div id="gate-threshold-marker" class="gate-marker" title="Noise gate threshold" hidden></div>
+                        </div>
+                        <span id="input-meter-val" class="meter-val" aria-hidden="true">--</span>
+                    </div>
+                    <div class="scope">
+                        <canvas id="visualizer-canvas" role="img" aria-label="Live spectrum of the processed voice"></canvas>
+                    </div>
+                    <div class="meter">
+                        <span class="meter-label" id="output-meter-label">Out</span>
+                        <div id="output-meter" class="meter-track" role="meter" aria-labelledby="output-meter-label" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Silent">
+                            <div id="output-meter-fill" class="meter-fill"></div>
+                        </div>
+                        <span id="output-meter-val" class="meter-val" aria-hidden="true">--</span>
+                    </div>
+                </div>
+
+                <div class="stage-foot">
+                    <p class="gate-state"><span id="gate-led" class="led" aria-hidden="true"></span><span id="gate-text">Gate closed</span></p>
+                    <p id="clip-indicator" class="clip-indicator" title="The output is too loud and distorts. Lower the output gain." hidden>Clipping</p>
+                    <div class="segmented" role="group" aria-label="Display">
+                        <button id="viz-tab-spec" type="button" aria-pressed="true">Spectrum</button>
+                        <button id="viz-tab-pulse" type="button" aria-pressed="false">Pulse</button>
+                        <button id="viz-tab-cascade" type="button" aria-pressed="false">Cascade</button>
+                    </div>
+                </div>
+
+                <div class="stage-gains">
+                    <div class="slider-group">
+                        <div class="slider-header">
+                            <label for="input-gain-slider">Input gain</label>
+                            <output id="input-gain-val" for="input-gain-slider" class="slider-val">1.00x</output>
+                        </div>
+                        <input type="range" id="input-gain-slider" min="0" max="4" step="0.05" value="1">
+                    </div>
+                    <div class="slider-group">
+                        <div class="slider-header">
+                            <label for="output-gain-slider">Output gain</label>
+                            <output id="output-gain-val" for="output-gain-slider" class="slider-val">1.00x</output>
+                        </div>
+                        <input type="range" id="output-gain-slider" min="0" max="4" step="0.05" value="1">
+                    </div>
+                </div>
+
+                <dl class="readout" aria-label="Engine status">
+                    <div><dt>Engine</dt><dd id="status-engine">--</dd></div>
+                    <div><dt>Sample rate</dt><dd id="status-rate">--</dd></div>
+                    <div><dt>Latency</dt><dd id="status-latency">--</dd></div>
+                    <div><dt>CPU</dt><dd id="status-cpu">--</dd></div>
+                    <div><dt>HQ AI</dt><dd id="ai-status">--</dd></div>
+                    <div id="status-xruns-item" title="Times the audio buffer ran empty or full since the engine started" hidden><dt>Dropouts</dt><dd id="status-xruns">0</dd></div>
+                </dl>
+            </section>
+
+            <div class="panels">
+                <section class="panel" aria-labelledby="routing-title">
+                    <div class="panel-head">
+                        <h2 id="routing-title">Routing</h2>
+                        <button id="refresh-devices-btn" class="btn" type="button">
+                            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+                            Refresh
                         </button>
                     </div>
-                    <div class="card-content">
-                        <div class="control-group">
-                            <label for="input-device-select">Microphone (input device)</label>
-                            <div class="select-wrapper">
-                                <select id="input-device-select" class="glow-select">
-                                    <option value="">Detecting inputs...</option>
-                                </select>
-                            </div>
-                        </div>
 
-                        <div class="control-group">
-                            <label for="output-device-select">Broadcast output (HushCore Sink)</label>
-                            <div class="select-wrapper">
-                                <select id="output-device-select" class="glow-select">
-                                    <option value="">Detecting outputs...</option>
-                                </select>
-                            </div>
-                            <div id="virtual-device-status" class="virtual-device-status" role="status">
-                                <span id="virtual-device-label">HushCore Microphone: checking...</span>
-                                <button id="virtual-device-copy" class="copy-btn" type="button" hidden>Copy command</button>
-                            </div>
-                        </div>
-
-                        <div id="routing-tip-box" class="warning-banner warning" role="status">
-                            Checking audio routing status...
-                        </div>
-
-                        <div class="divider"></div>
-
-                        <div class="control-group">
-                            <label class="toggle">
-                                <input type="checkbox" id="monitor-enabled-checkbox" role="switch">
-                                <span class="track" aria-hidden="true"></span>
-                                <span class="toggle-label">Hear myself (monitor)</span>
-                            </label>
-                        </div>
-
-                        <div class="control-group">
-                            <label for="monitor-device-select">Monitor output device</label>
-                            <div class="select-wrapper">
-                                <select id="monitor-device-select" class="glow-select" disabled>
-                                    <option value="">Select headphones...</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="control-group">
-                            <label class="toggle">
-                                <input type="checkbox" id="audio-mode-checkbox" role="switch" aria-describedby="audio-mode-hint">
-                                <span class="track" aria-hidden="true"></span>
-                                <span class="toggle-label">Low-latency exclusive mode</span>
-                            </label>
-                            <span id="audio-mode-hint" class="cable-tip">Lowest latency. Other apps cannot use the selected devices while it is on.</span>
-                        </div>
-
-                        <div class="control-group adv-only">
-                            <label for="buffer-size-select">Latency buffer size</label>
-                            <div class="select-wrapper">
-                                <select id="buffer-size-select" class="glow-select" aria-describedby="buffer-size-hint">
-                                    <option value="auto">Auto (driver negotiated)</option>
-                                    <option value="64">64 samples (ultra low latency)</option>
-                                    <option value="128">128 samples (low latency)</option>
-                                    <option value="256">256 samples (standard)</option>
-                                    <option value="512">512 samples (high stability)</option>
-                                </select>
-                            </div>
-                            <span id="buffer-size-hint" class="cable-tip">Applies to the Python engine only.</span>
-                        </div>
-
-                        <div class="control-group adv-only">
-                            <span class="field-label" id="engine-mode-label">Audio engine</span>
-                            <div id="engine-mode-group" class="mode-selector" role="group" aria-labelledby="engine-mode-label">
-                                <button id="engine-mode-auto" class="mode-btn" type="button" aria-pressed="false" data-engine="auto">AUTO</button>
-                                <button id="engine-mode-native" class="mode-btn" type="button" aria-pressed="false" data-engine="native">NATIVE</button>
-                                <button id="engine-mode-python" class="mode-btn" type="button" aria-pressed="false" data-engine="python">PYTHON</button>
-                            </div>
-                            <span id="engine-mode-note" class="cable-tip"></span>
-                        </div>
+                    <div class="control-group">
+                        <label for="input-device-select">Microphone</label>
+                        <select id="input-device-select"><option value="">Looking for microphones...</option></select>
                     </div>
-                </div>
 
-                <!-- SIGNAL LEVELS CARD -->
-                <div class="glass-card">
-                    <div class="card-header">
-                        <h2>Signal Levels</h2>
+                    <div class="control-group">
+                        <label for="output-device-select">Send voice to</label>
+                        <select id="output-device-select"><option value="">Looking for outputs...</option></select>
                     </div>
-                    <div class="card-content">
-                        <div class="status-strip" role="group" aria-label="Engine status">
-                            <span id="status-rate" class="status-metric">-- kHz</span>
-                            <span class="status-sep" aria-hidden="true">&middot;</span>
-                            <span id="status-latency" class="status-metric">-- ms</span>
-                            <span class="status-sep" aria-hidden="true">&middot;</span>
-                            <span id="status-cpu" class="status-metric">CPU --</span>
-                            <span class="status-sep" aria-hidden="true">&middot;</span>
-                            <span id="status-engine" class="engine-badge">--</span>
-                            <span id="status-xruns" class="xrun-badge" hidden>0 xruns</span>
-                        </div>
 
+                    <div id="routing-tip-box" class="notice" role="status">Checking the virtual microphone...</div>
+                    <div id="install-command" class="install-command" hidden>
+                        <code id="install-command-text"></code>
+                        <button id="virtual-device-copy" class="btn" type="button">Copy command</button>
+                    </div>
+
+                    <hr>
+
+                    <label class="toggle">
+                        <input type="checkbox" id="monitor-enabled-checkbox" role="switch">
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="toggle-label">Hear myself</span>
+                    </label>
+                    <div class="control-group">
+                        <label for="monitor-device-select">Headphones for “Hear myself”</label>
+                        <select id="monitor-device-select" disabled><option value="">System default output</option></select>
+                    </div>
+
+                    <hr>
+
+                    <label class="toggle">
+                        <input type="checkbox" id="audio-mode-checkbox" role="switch" aria-describedby="audio-mode-hint">
+                        <span class="track" aria-hidden="true"></span>
+                        <span class="toggle-label">Low-latency exclusive mode</span>
+                    </label>
+                    <p id="audio-mode-hint" class="hint">Other apps cannot use the selected devices while this is on.</p>
+
+                    <div class="control-group adv-only">
+                        <span class="field-label" id="engine-mode-label">Audio engine</span>
+                        <div id="engine-mode-group" class="segmented" role="group" aria-labelledby="engine-mode-label">
+                            <button type="button" aria-pressed="false" data-engine="auto">Auto</button>
+                            <button type="button" aria-pressed="false" data-engine="native">Native</button>
+                            <button type="button" aria-pressed="false" data-engine="python">Python</button>
+                        </div>
+                        <p id="engine-mode-note" class="hint"></p>
+                    </div>
+
+                    <div class="control-group adv-only">
+                        <label for="buffer-size-select">Buffer size</label>
+                        <select id="buffer-size-select" aria-describedby="buffer-size-hint">
+                            <option value="auto">Auto (chosen by the driver)</option>
+                            <option value="64">64 samples (lowest latency)</option>
+                            <option value="128">128 samples</option>
+                            <option value="256">256 samples</option>
+                            <option value="512">512 samples (most stable)</option>
+                        </select>
+                        <p id="buffer-size-hint" class="hint">Used by the Python engine only.</p>
+                    </div>
+                </section>
+
+                <section class="panel simple-only" aria-labelledby="sound-title">
+                    <div class="panel-head">
+                        <h2 id="sound-title">Sound</h2>
+                    </div>
+
+                    <div class="presets-grid" role="group" aria-label="Presets">
+                        <button class="preset-btn" type="button" data-preset="off" aria-pressed="false">
+                            <span class="preset-title">Bypass</span>
+                            <span class="preset-desc">No processing</span>
+                        </button>
+                        <button class="preset-btn" type="button" data-preset="voice" aria-pressed="false">
+                            <span class="preset-title">Clean voice</span>
+                            <span class="preset-desc">Natural noise reduction</span>
+                        </button>
+                        <button class="preset-btn" type="button" data-preset="gaming" aria-pressed="false">
+                            <span class="preset-title">Gaming</span>
+                            <span class="preset-desc">Cuts key clicks</span>
+                        </button>
+                        <button class="preset-btn" type="button" data-preset="broadcaster" aria-pressed="false">
+                            <span class="preset-title">Broadcaster</span>
+                            <span class="preset-desc">Full radio tone</span>
+                        </button>
+                    </div>
+
+                    <div class="grid-2-col">
                         <div class="slider-group">
                             <div class="slider-header">
-                                <label for="input-gain-slider">Input gain</label>
-                                <span id="input-gain-val" class="slider-val">1.00x</span>
+                                <label for="easy-ns-slider">Noise reduction</label>
+                                <output id="easy-ns-val" for="easy-ns-slider" class="slider-val">80%</output>
                             </div>
-                            <input type="range" id="input-gain-slider" min="0" max="3" step="0.05" value="1">
+                            <input type="range" id="easy-ns-slider" min="0" max="100" step="5" value="80">
                         </div>
-
-                        <div class="meter-container">
-                            <div class="meter-head">
-                                <span class="meter-label">INPUT LEVEL</span>
-                            </div>
-                            <div class="meter-track">
-                                <div id="input-meter-fill" class="meter-fill input-fill"></div>
-                                <div id="gate-threshold-marker" class="gate-marker" title="Noise gate threshold" hidden></div>
-                            </div>
-                        </div>
-
-                        <div class="divider" style="margin: 6px 0;"></div>
-
-                        <div class="meter-container">
-                            <div class="meter-head">
-                                <span class="meter-label">OUTPUT LEVEL</span>
-                                <span id="clip-indicator" class="clip-indicator" title="Output is clipping">CLIP</span>
-                            </div>
-                            <div class="meter-track">
-                                <div id="output-meter-fill" class="meter-fill output-fill"></div>
-                            </div>
-                        </div>
-
                         <div class="slider-group">
                             <div class="slider-header">
-                                <label for="output-gain-slider">Output gain</label>
-                                <span id="output-gain-val" class="slider-val">1.00x</span>
+                                <label for="easy-tone-slider">Voice tone</label>
+                                <output id="easy-tone-val" for="easy-tone-slider" class="slider-val">Natural</output>
                             </div>
-                            <input type="range" id="output-gain-slider" min="0" max="3" step="0.05" value="1">
+                            <input type="range" id="easy-tone-slider" data-centre min="0" max="2" step="1" value="1">
                         </div>
                     </div>
-                </div>
-            </section>
 
-            <!-- RIGHT COLUMN: MONITOR & EFFECTS -->
-            <section class="dash-column">
+                    <hr>
 
-                <!-- REAL-TIME MONITOR (VISUALIZER) -->
-                <div class="glass-card card-visualizer">
-                    <div class="card-header">
-                        <h2>Real-Time Monitor</h2>
-                        <div class="visualizer-tabs" role="group" aria-label="Visualizer mode">
-                            <button id="viz-tab-spec" class="tab-btn active" type="button" aria-pressed="true">SPECTRUM</button>
-                            <button id="viz-tab-pulse" class="tab-btn" type="button" aria-pressed="false">PULSE</button>
-                            <button id="viz-tab-cascade" class="tab-btn" type="button" aria-pressed="false">3D CASCADE</button>
+                    <h3 id="user-presets-title">Your presets</h3>
+                    <div id="user-preset-list" class="preset-chips" role="group" aria-labelledby="user-presets-title"></div>
+                    <form id="save-preset-form" class="field-row" autocomplete="off">
+                        <label for="save-preset-input" class="sr-only">Name for the current sound</label>
+                        <input id="save-preset-input" class="text-input" type="text" maxlength="32" placeholder="Name the current sound" required>
+                        <button id="save-preset-btn" class="btn" type="submit">Save preset</button>
+                    </form>
+                </section>
+
+                <section class="panel adv-only" aria-labelledby="fx-title">
+                    <div class="panel-head">
+                        <h2 id="fx-title">Effects</h2>
+                        <p class="hint">A dot marks the effects that are on.</p>
+                    </div>
+                    <div class="tabs" id="fx-tabs" role="tablist" aria-labelledby="fx-title">
+                        <button class="tab" type="button" role="tab" id="fx-ns" aria-controls="tab-ns" aria-selected="true">Noise</button>
+                        <button class="tab" type="button" role="tab" id="fx-gate" aria-controls="tab-gate" aria-selected="false" tabindex="-1">Gate</button>
+                        <button class="tab" type="button" role="tab" id="fx-eq" aria-controls="tab-eq" aria-selected="false" tabindex="-1">EQ</button>
+                        <button class="tab" type="button" role="tab" id="fx-comp" aria-controls="tab-comp" aria-selected="false" tabindex="-1">Compressor</button>
+                        <button class="tab" type="button" role="tab" id="fx-deess" aria-controls="tab-deess" aria-selected="false" tabindex="-1">De-esser</button>
+                        <button class="tab" type="button" role="tab" id="fx-excite" aria-controls="tab-excite" aria-selected="false" tabindex="-1">Exciter</button>
+                        <button class="tab" type="button" role="tab" id="fx-vst" aria-controls="tab-vst" aria-selected="false" tabindex="-1">VST3</button>
+                    </div>
+
+                    <div id="tab-ns" class="tab-panel" role="tabpanel" aria-labelledby="fx-ns">
+                        <div class="control-group">
+                            <span class="field-label" id="ns-mode-label">Suppression mode</span>
+                            <div class="segmented" role="group" aria-labelledby="ns-mode-label">
+                                <button id="ns-mode-off" type="button" aria-pressed="false">Off</button>
+                                <button id="ns-mode-eco" type="button" aria-pressed="true">Eco DSP</button>
+                                <button id="ns-mode-high" type="button" aria-pressed="false">HQ AI</button>
+                            </div>
+                            <p id="df-availability-info" class="hint">Eco DSP: light spectral noise reduction, no AI.</p>
+                        </div>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="ns-strength-slider">Suppression strength</label>
+                                <output id="ns-strength-val" for="ns-strength-slider" class="slider-val">80%</output>
+                            </div>
+                            <input type="range" id="ns-strength-slider" min="0" max="100" step="5" value="80">
                         </div>
                     </div>
-                    <div class="viz-body">
-                        <div class="canvas-container">
-                            <canvas id="visualizer-canvas" role="img" aria-label="Live audio visualizer"></canvas>
+
+                    <div id="tab-gate" class="tab-panel" role="tabpanel" aria-labelledby="fx-gate" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="gate-enabled-checkbox" role="switch" checked>
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">Noise gate</span>
+                        </label>
+                        <p class="hint">Mutes the microphone while you are quieter than the threshold. The line on the In meter marks it.</p>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="gate-thresh-slider">Threshold</label>
+                                <output id="gate-thresh-val" for="gate-thresh-slider" class="slider-val">-45 dB</output>
+                            </div>
+                            <input type="range" id="gate-thresh-slider" min="-80" max="0" step="1" value="-45">
                         </div>
-                        <div class="viz-footer">
-                            <div class="gate-led-indicator">
-                                <span id="gate-led" class="led led-closed" aria-hidden="true"></span>
-                                <span class="led-label">NOISE GATE: <span id="gate-text">MUTED</span></span>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="gate-release-slider">Release</label>
+                                <output id="gate-release-val" for="gate-release-slider" class="slider-val">150 ms</output>
+                            </div>
+                            <input type="range" id="gate-release-slider" min="10" max="1000" step="10" value="150">
+                        </div>
+                    </div>
+
+                    <div id="tab-eq" class="tab-panel" role="tabpanel" aria-labelledby="fx-eq" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="eq-enabled-checkbox" role="switch" checked>
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">3-band equalizer</span>
+                        </label>
+                        <div class="eq-sliders">
+                            <div class="eq-slider-group">
+                                <output id="eq-low-val" for="eq-low-slider" class="slider-val">0.0 dB</output>
+                                <input type="range" id="eq-low-slider" aria-label="Bass gain" min="-12" max="12" step="0.5" value="0">
+                                <span class="eq-label">Bass</span>
+                            </div>
+                            <div class="eq-slider-group">
+                                <output id="eq-mid-val" for="eq-mid-slider" class="slider-val">0.0 dB</output>
+                                <input type="range" id="eq-mid-slider" aria-label="Mid gain" min="-12" max="12" step="0.5" value="0">
+                                <span class="eq-label">Mids</span>
+                            </div>
+                            <div class="eq-slider-group">
+                                <output id="eq-high-val" for="eq-high-slider" class="slider-val">0.0 dB</output>
+                                <input type="range" id="eq-high-slider" aria-label="Treble gain" min="-12" max="12" step="0.5" value="0">
+                                <span class="eq-label">Treble</span>
                             </div>
                         </div>
                     </div>
-                </div>
 
-                <!-- EASY MODE presets card (SIMPLE ONLY) -->
-                <div class="glass-card simple-only">
-                    <div class="card-header">
-                        <h2>Quick Presets</h2>
-                    </div>
-                    <div class="card-content">
-                        <div class="presets-grid">
-                            <button class="preset-btn" type="button" data-preset="off" aria-pressed="false">
-                                <span class="preset-dot" aria-hidden="true"></span>
-                                <span class="preset-info">
-                                    <span class="preset-title">Bypass</span>
-                                    <span class="preset-desc">Disable processing</span>
-                                </span>
-                            </button>
-                            <button class="preset-btn" type="button" data-preset="voice" aria-pressed="false">
-                                <span class="preset-dot" aria-hidden="true"></span>
-                                <span class="preset-info">
-                                    <span class="preset-title">Clean voice</span>
-                                    <span class="preset-desc">Natural noise reduction</span>
-                                </span>
-                            </button>
-                            <button class="preset-btn" type="button" data-preset="gaming" aria-pressed="false">
-                                <span class="preset-dot" aria-hidden="true"></span>
-                                <span class="preset-info">
-                                    <span class="preset-title">Gaming</span>
-                                    <span class="preset-desc">Filters key clicks</span>
-                                </span>
-                            </button>
-                            <button class="preset-btn" type="button" data-preset="broadcaster" aria-pressed="false">
-                                <span class="preset-dot" aria-hidden="true"></span>
-                                <span class="preset-info">
-                                    <span class="preset-title">Broadcaster</span>
-                                    <span class="preset-desc">Broadcast voice tone</span>
-                                </span>
-                            </button>
-                        </div>
-
-                        <div class="user-presets">
-                            <h3 class="subhead" id="user-presets-title">Your presets</h3>
-                            <div id="user-preset-list" class="preset-chips" role="group" aria-labelledby="user-presets-title"></div>
-                            <form id="save-preset-form" class="save-preset-form" autocomplete="off">
-                                <label for="save-preset-input" class="sr-only">Save current settings as</label>
-                                <input id="save-preset-input" class="text-input" type="text" maxlength="32" placeholder="Save current as..." required>
-                                <button id="save-preset-btn" class="small-btn" type="submit">SAVE</button>
-                            </form>
-                        </div>
-
-                        <div class="divider"></div>
-
-                        <div class="easy-controls">
+                    <div id="tab-comp" class="tab-panel" role="tabpanel" aria-labelledby="fx-comp" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="compressor-enabled-checkbox" role="switch" checked>
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">Compressor</span>
+                        </label>
+                        <div class="grid-2-col">
                             <div class="slider-group">
                                 <div class="slider-header">
-                                    <label for="easy-ns-slider">Noise reduction</label>
-                                    <span id="easy-ns-val" class="slider-val">80%</span>
+                                    <label for="comp-thresh-slider">Threshold</label>
+                                    <output id="comp-thresh-val" for="comp-thresh-slider" class="slider-val">-18 dB</output>
                                 </div>
-                                <input type="range" id="easy-ns-slider" min="0" max="100" step="5" value="80">
+                                <input type="range" id="comp-thresh-slider" min="-60" max="0" step="1" value="-18">
                             </div>
-
                             <div class="slider-group">
                                 <div class="slider-header">
-                                    <label for="easy-tone-slider">Voice tone</label>
-                                    <span id="easy-tone-val" class="slider-val">Natural</span>
+                                    <label for="comp-ratio-slider">Ratio</label>
+                                    <output id="comp-ratio-val" for="comp-ratio-slider" class="slider-val">3.0:1</output>
                                 </div>
-                                <input type="range" id="easy-tone-slider" min="0" max="2" step="1" value="1">
+                                <input type="range" id="comp-ratio-slider" min="1" max="20" step="0.5" value="3">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-header">
+                                    <label for="comp-attack-slider">Attack</label>
+                                    <output id="comp-attack-val" for="comp-attack-slider" class="slider-val">10 ms</output>
+                                </div>
+                                <input type="range" id="comp-attack-slider" min="1" max="200" step="1" value="10">
+                            </div>
+                            <div class="slider-group">
+                                <div class="slider-header">
+                                    <label for="comp-release-slider">Release</label>
+                                    <output id="comp-release-val" for="comp-release-slider" class="slider-val">100 ms</output>
+                                </div>
+                                <input type="range" id="comp-release-slider" min="10" max="1000" step="10" value="100">
                             </div>
                         </div>
                     </div>
-                </div>
 
-                <!-- STUDIO FX RACK (ADVANCED ONLY) -->
-                <div class="glass-card adv-only">
-                    <div class="card-header">
-                        <h2>Studio FX Rack</h2>
-                        <div class="visualizer-tabs" id="fx-tabs" role="group" aria-label="Effect section">
-                            <button class="tab-btn active" type="button" aria-pressed="true" data-target="tab-ns">AI NOISE CANCEL</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-gate">GATE</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-eq">EQ</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-comp">COMP</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-deess">DE-ESSER</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-excite">EXCITER</button>
-                            <button class="tab-btn" type="button" aria-pressed="false" data-target="tab-vst">VST3 HOST</button>
+                    <div id="tab-deess" class="tab-panel" role="tabpanel" aria-labelledby="fx-deess" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="deesser-enabled-checkbox" role="switch">
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">De-esser</span>
+                        </label>
+                        <p class="hint">Softens harsh “s” sounds that are louder than the threshold.</p>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="deesser-thresh-slider">Threshold</label>
+                                <output id="deesser-thresh-val" for="deesser-thresh-slider" class="slider-val">-25 dB</output>
+                            </div>
+                            <input type="range" id="deesser-thresh-slider" min="-60" max="0" step="1" value="-25">
+                        </div>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="deesser-amount-slider">Reduction</label>
+                                <output id="deesser-amount-val" for="deesser-amount-slider" class="slider-val">50%</output>
+                            </div>
+                            <input type="range" id="deesser-amount-slider" min="0" max="100" step="5" value="50">
                         </div>
                     </div>
-                    <div class="card-content">
-                        <!-- TAB: NOISE CANCEL -->
-                        <div id="tab-ns" class="tab-panel active">
-                            <div class="control-group">
-                                <span class="field-label" id="ns-mode-label">Noise suppression mode</span>
-                                <div class="mode-selector" role="group" aria-labelledby="ns-mode-label">
-                                    <button id="ns-mode-off" class="mode-btn" type="button" aria-pressed="false">OFF</button>
-                                    <button id="ns-mode-eco" class="mode-btn active" type="button" aria-pressed="true">ECO DSP</button>
-                                    <button id="ns-mode-high" class="mode-btn" type="button" aria-pressed="false">HQ AI</button>
-                                </div>
-                            </div>
 
-                            <div id="df-availability-info" class="info-bubble" style="margin-top: 10px;">
-                                Eco DSP: lightweight spectral noise reduction.
+                    <div id="tab-excite" class="tab-panel" role="tabpanel" aria-labelledby="fx-excite" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="exciter-enabled-checkbox" role="switch">
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">Vocal exciter</span>
+                        </label>
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <label for="exciter-freq-slider">Frequency</label>
+                                <output id="exciter-freq-val" for="exciter-freq-slider" class="slider-val">3000 Hz</output>
                             </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
-                                <div class="slider-header">
-                                    <label for="ns-strength-slider">Suppression strength</label>
-                                    <span id="ns-strength-val" class="slider-val">80%</span>
-                                </div>
-                                <input type="range" id="ns-strength-slider" min="0" max="100" step="5" value="80">
-                            </div>
+                            <input type="range" id="exciter-freq-slider" min="1000" max="8000" step="100" value="3000">
                         </div>
-
-                        <!-- TAB: NOISE GATE -->
-                        <div id="tab-gate" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="gate-enabled-checkbox" role="switch" checked>
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable noise gate</span>
-                                </label>
-                            </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
+                        <div class="grid-2-col">
+                            <div class="slider-group">
                                 <div class="slider-header">
-                                    <label for="gate-thresh-slider">Mute threshold</label>
-                                    <span id="gate-thresh-val" class="slider-val">-45 dB</span>
+                                    <label for="exciter-amount-slider">Harmonic drive</label>
+                                    <output id="exciter-amount-val" for="exciter-amount-slider" class="slider-val">20%</output>
                                 </div>
-                                <input type="range" id="gate-thresh-slider" min="-80" max="-10" step="1" value="-45">
+                                <input type="range" id="exciter-amount-slider" min="0" max="100" step="5" value="20">
                             </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
+                            <div class="slider-group">
                                 <div class="slider-header">
-                                    <label for="gate-release-slider">Release time</label>
-                                    <span id="gate-release-val" class="slider-val">150 ms</span>
+                                    <label for="exciter-mix-slider">Mix</label>
+                                    <output id="exciter-mix-val" for="exciter-mix-slider" class="slider-val">15%</output>
                                 </div>
-                                <input type="range" id="gate-release-slider" min="50" max="500" step="10" value="150">
-                            </div>
-                        </div>
-
-                        <!-- TAB: EQUALIZER -->
-                        <div id="tab-eq" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="eq-enabled-checkbox" role="switch" checked>
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable 3-band EQ</span>
-                                </label>
-                            </div>
-
-                            <div class="eq-sliders" style="margin-top: 15px;">
-                                <div class="eq-slider-group">
-                                    <span id="eq-low-val" class="eq-val">0.0 dB</span>
-                                    <input type="range" id="eq-low-slider" aria-label="Bass gain" min="-12" max="12" step="0.5" value="0">
-                                    <span class="eq-label">BASS</span>
-                                </div>
-                                <div class="eq-slider-group">
-                                    <span id="eq-mid-val" class="eq-val">0.0 dB</span>
-                                    <input type="range" id="eq-mid-slider" aria-label="Mid gain" min="-12" max="12" step="0.5" value="0">
-                                    <span class="eq-label">MIDS</span>
-                                </div>
-                                <div class="eq-slider-group">
-                                    <span id="eq-high-val" class="eq-val">0.0 dB</span>
-                                    <input type="range" id="eq-high-slider" aria-label="Treble gain" min="-12" max="12" step="0.5" value="0">
-                                    <span class="eq-label">TREBLE</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- TAB: COMPRESSOR -->
-                        <div id="tab-comp" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="compressor-enabled-checkbox" role="switch" checked>
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable compressor</span>
-                                </label>
-                            </div>
-
-                            <div class="grid-2-col" style="margin-top: 15px;">
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="comp-thresh-slider">Threshold</label>
-                                        <span id="comp-thresh-val" class="slider-val">-18 dB</span>
-                                    </div>
-                                    <input type="range" id="comp-thresh-slider" min="-60" max="0" step="1" value="-18">
-                                </div>
-
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="comp-ratio-slider">Ratio</label>
-                                        <span id="comp-ratio-val" class="slider-val">3.0:1</span>
-                                    </div>
-                                    <input type="range" id="comp-ratio-slider" min="1" max="10" step="0.5" value="3">
-                                </div>
-
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="comp-attack-slider">Attack</label>
-                                        <span id="comp-attack-val" class="slider-val">10 ms</span>
-                                    </div>
-                                    <input type="range" id="comp-attack-slider" min="1" max="50" step="1" value="10">
-                                </div>
-
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="comp-release-slider">Release</label>
-                                        <span id="comp-release-val" class="slider-val">100 ms</span>
-                                    </div>
-                                    <input type="range" id="comp-release-slider" min="10" max="500" step="10" value="100">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- TAB: DE-ESSER -->
-                        <div id="tab-deess" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="deesser-enabled-checkbox" role="switch">
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable de-esser</span>
-                                </label>
-                            </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
-                                <div class="slider-header">
-                                    <label for="deesser-thresh-slider">Mute threshold</label>
-                                    <span id="deesser-thresh-val" class="slider-val">-25 dB</span>
-                                </div>
-                                <input type="range" id="deesser-thresh-slider" min="-60" max="0" step="1" value="-25">
-                            </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
-                                <div class="slider-header">
-                                    <label for="deesser-amount-slider">Attenuation amount</label>
-                                    <span id="deesser-amount-val" class="slider-val">50%</span>
-                                </div>
-                                <input type="range" id="deesser-amount-slider" min="0" max="100" step="5" value="50">
-                            </div>
-                        </div>
-
-                        <!-- TAB: EXCITER -->
-                        <div id="tab-excite" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="exciter-enabled-checkbox" role="switch">
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable vocal exciter</span>
-                                </label>
-                            </div>
-
-                            <div class="slider-group" style="margin-top: 15px;">
-                                <div class="slider-header">
-                                    <label for="exciter-freq-slider">Frequency</label>
-                                    <span id="exciter-freq-val" class="slider-val">3000 Hz</span>
-                                </div>
-                                <input type="range" id="exciter-freq-slider" min="1000" max="8000" step="100" value="3000">
-                            </div>
-
-                            <div class="grid-2-col" style="margin-top: 15px;">
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="exciter-amount-slider">Harmonic drive</label>
-                                        <span id="exciter-amount-val" class="slider-val">20%</span>
-                                    </div>
-                                    <input type="range" id="exciter-amount-slider" min="0" max="100" step="5" value="20">
-                                </div>
-
-                                <div class="slider-group">
-                                    <div class="slider-header">
-                                        <label for="exciter-mix-slider">Wet mix</label>
-                                        <span id="exciter-mix-val" class="slider-val">15%</span>
-                                    </div>
-                                    <input type="range" id="exciter-mix-slider" min="0" max="50" step="1" value="15">
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- TAB: VST3 HOST -->
-                        <div id="tab-vst" class="tab-panel">
-                            <div class="control-group">
-                                <label class="toggle">
-                                    <input type="checkbox" id="vst-enabled-checkbox" role="switch">
-                                    <span class="track" aria-hidden="true"></span>
-                                    <span class="toggle-label">Enable VST3 plugin</span>
-                                </label>
-                            </div>
-
-                            <div class="control-group" style="margin-top: 15px;">
-                                <label for="vst-path-input">VST3 file path (.vst3)</label>
-                                <div class="path-row">
-                                    <input type="text" id="vst-path-input" class="text-input" placeholder="C:\Program Files\Common Files\VST3\Plugin.vst3" spellcheck="false">
-                                    <button id="vst-load-btn" class="tab-btn" type="button">LOAD</button>
-                                </div>
-                            </div>
-
-                            <div class="vst-actions">
-                                <button id="vst-editor-btn" class="power-button small" type="button">OPEN PLUGIN EDITOR</button>
+                                <input type="range" id="exciter-mix-slider" min="0" max="100" step="1" value="15">
                             </div>
                         </div>
                     </div>
-                </div>
-            </section>
+
+                    <div id="tab-vst" class="tab-panel" role="tabpanel" aria-labelledby="fx-vst" hidden>
+                        <label class="toggle">
+                            <input type="checkbox" id="vst-enabled-checkbox" role="switch">
+                            <span class="track" aria-hidden="true"></span>
+                            <span class="toggle-label">VST3 plugin</span>
+                        </label>
+                        <div class="control-group">
+                            <label for="vst-path-input">Plugin file (.vst3)</label>
+                            <div class="field-row">
+                                <input type="text" id="vst-path-input" class="text-input" placeholder="C:\Program Files\Common Files\VST3\Plugin.vst3" spellcheck="false" autocomplete="off">
+                                <button id="vst-load-btn" class="btn" type="button">Load</button>
+                            </div>
+                            <p id="vst-status" class="hint" role="status">Plugins run in the Python engine; HushCore switches to it while one is on.</p>
+                        </div>
+                        <div>
+                            <button id="vst-editor-btn" class="btn" type="button">Open plugin editor</button>
+                        </div>
+                    </div>
+                </section>
+            </div>
         </main>
 
         <footer class="app-footer">
-            <p>HUSHCORE &copy; 2026 Local Latency-Compensated Audio Engine</p>
-            <div id="connection-indicator" class="connection-status disconnected" role="status">
-                DISCONNECTED
-            </div>
+            <p>Your voice is processed on this computer.</p>
+            <p id="connection-indicator" class="connection-status" role="status">Connecting...</p>
         </footer>
     </div>
 
-    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+    <div id="toast-region" class="toast-region" role="status"></div>
 
     <script type="module" src="app.js"></script>
 </body>

@@ -1,27 +1,22 @@
-/* HushCore dashboard client.
-   REST covers settings, devices, presets and engine control. The WebSocket streams
-   live metrics and carries fast setting updates. */
+/* HushCore dashboard: settings, devices, presets and engine control.
+   connection.js talks to the backend, visualizer.js draws the live signal. */
 
-const API_KEY = window.HUSHCORE_API_KEY || '';
-const API_BASE = window.location.origin;
-// The key is sent as the first WebSocket message, not in the URL, so it stays out of
-// server logs and browser history. See connectWebSocket().
-const WS_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
-const WS_AUTH_FAILED_CODE = 4001;
-const WS_AUTH_FAILED_LABEL = 'AUTHENTICATION FAILED - RELOAD THE PAGE';
+import { api, connect, sendSetting, settingsSettled } from './connection.js';
+import { createVisualizer, meterPosition } from './visualizer.js';
 
-const WS_RETRY_MIN_MS = 1000;
-const WS_RETRY_MAX_MS = 10000;
 const SETTING_SEND_INTERVAL_MS = 50; // caps slider traffic at about 20 messages/s per control
-const CLIP_HOLD_MS = 900;
 // Float settings pass through JSON and backend coercion, so exact equality would miss
 // presets that were applied correctly.
 const FLOAT_TOLERANCE = 1e-4;
 const TOAST_LIMIT = 3;
 const DELETE_ARM_MS = 3000;
+const METER_TEXT_INTERVAL_MS = 250;
+const HQ_AI_SAMPLE_RATE = 48000;
+const SILENCE_DB = -120;
 
 const BUILTIN_LABELS = { off: 'Bypass', voice: 'Clean voice', gaming: 'Gaming', broadcaster: 'Broadcaster' };
-// Easy-mode tone slider steps. These shape the EQ only and are not presets.
+const ENGINE_LABELS = { auto: 'Auto', native: 'Native', python: 'Python' };
+// Easy-view tone slider steps. These shape the EQ only and are not presets.
 const TONE_STEPS = [
     { label: 'Warm', low: 4.0, mid: 0.5, high: -3.0 },
     { label: 'Natural', low: 0.0, mid: 0.0, high: 0.0 },
@@ -29,228 +24,164 @@ const TONE_STEPS = [
 ];
 // The engine writes to this endpoint; applications read HushCore Microphone instead.
 const HUSHCORE_SINK_NAME = 'hushcore sink';
-const VIRTUAL_MIC_HINT = 'In Discord, OBS or Zoom choose “HushCore Microphone” as the microphone.';
 
-class ApiError extends Error {
-    constructor(message, status) {
-        super(message);
-        this.name = 'ApiError';
-        this.status = status;
-    }
-}
-
-// --- Shared state ---------------------------------------------------------
-let socket = null;
-// True only between the backend's auth_ok and the socket closing. Settings go over the
-// socket only while this is set; otherwise they fall back to REST.
-let socketReady = false;
-let reconnectTimer = null;
-let reconnectDelay = WS_RETRY_MIN_MS;
-
+// --- State ----------------------------------------------------------------
 let settings = {};
 let presets = { builtin: {}, user: {} };
-let engineRunning = null;
-let engineReconnecting = false;
 let virtualDevice = null;
-let aiAvailable = null;
-let gateOpen = null;
+let engineState = null; // reply of /api/engine
+let live = null; // latest metrics frame, null while disconnected
 let powerBusy = false;
 let engineBusy = false;
-let engineState = null;
-let shownEngine = null;
-let shownXruns = null;
+let armedDelete = null;
 let shownNotice = null;
 let shownReconnect = null;
-let isVstFailed = false;
-let armedDelete = null;
-let clipTimer = 0;
 let lastSaveErrorAt = 0;
+// Order of local changes per setting, so an older reply of the backend cannot undo a newer one.
+let changeCount = 0;
+const changedAt = new Map();
+let reloadTimer = 0;
+let nsModeWrites = 0; // unanswered; loading the HQ AI model takes seconds
+let powerPending = null; // status text while a start is on its way
+let refreshing = false;
+let vstBusy = false;
+let vstState = { loaded: false, failed: false };
+let saveFailedShown = false;
+let lastWarning = null;
+let meterTextAt = 0;
+let connectedBefore = false;
 const throttles = new Map();
 
-// Visualizer state
-let currentVizMode = 'spec';
-const rawFFTData = new Array(64).fill(0);
-const smoothedFFT = new Array(64).fill(0);
-const cascadeHistory = [];
-const maxCascadeFrames = 30;
-let inputLevelSmoothed = -60;
-let outputLevelSmoothed = -60;
-let canvasW = 0;
-let canvasH = 0;
-let dpr = 1;
-let barGradient = null;
-let rafId = 0;
+const $ = (id) => document.getElementById(id);
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-// --- DOM cache ------------------------------------------------------------
-const $ = (id) => document.getElementById(id);
 const dom = {
-    appWrapper: $('app-wrapper'),
-    viewModeSimple: $('view-mode-simple'),
-    viewModeAdv: $('view-mode-adv'),
+    app: $('app-wrapper'),
+    stage: $('stage'),
     powerBtn: $('power-btn'),
     engineStatus: $('engine-status'),
-    virtualDeviceStatus: $('virtual-device-status'),
-    virtualDeviceLabel: $('virtual-device-label'),
-    virtualDeviceCopy: $('virtual-device-copy'),
     aiStatus: $('ai-status'),
-    connIndicator: $('connection-indicator'),
+    connection: $('connection-indicator'),
     toastRegion: $('toast-region'),
     refreshDevicesBtn: $('refresh-devices-btn'),
-
     inputSelect: $('input-device-select'),
     outputSelect: $('output-device-select'),
-    routingTipBox: $('routing-tip-box'),
-    monitorCheckbox: $('monitor-enabled-checkbox'),
     monitorSelect: $('monitor-device-select'),
+    routingNotice: $('routing-tip-box'),
+    installCommand: $('install-command'),
+    installCommandText: $('install-command-text'),
+    copyCommandBtn: $('virtual-device-copy'),
     bufferSizeSelect: $('buffer-size-select'),
-    bufferSizeHint: $('buffer-size-hint'),
     audioModeCheckbox: $('audio-mode-checkbox'),
-
-    inputGainSlider: $('input-gain-slider'),
-    inputGainVal: $('input-gain-val'),
-    outputGainSlider: $('output-gain-slider'),
-    outputGainVal: $('output-gain-val'),
+    engineModeGroup: $('engine-mode-group'),
+    engineModeNote: $('engine-mode-note'),
     statusRate: $('status-rate'),
     statusLatency: $('status-latency'),
     statusCpu: $('status-cpu'),
     statusEngine: $('status-engine'),
     statusXruns: $('status-xruns'),
-    engineModeGroup: $('engine-mode-group'),
-    engineModeNote: $('engine-mode-note'),
-    inputMeterFill: $('input-meter-fill'),
-    outputMeterFill: $('output-meter-fill'),
+    statusXrunsItem: $('status-xruns-item'),
+    inputMeter: $('input-meter'),
+    inputMeterVal: $('input-meter-val'),
+    outputMeter: $('output-meter'),
+    outputMeterVal: $('output-meter-val'),
     gateMarker: $('gate-threshold-marker'),
     clipIndicator: $('clip-indicator'),
-
-    canvas: $('visualizer-canvas'),
-    vizTabSpec: $('viz-tab-spec'),
-    vizTabPulse: $('viz-tab-pulse'),
-    vizTabCascade: $('viz-tab-cascade'),
     gateLed: $('gate-led'),
     gateText: $('gate-text'),
-
     userPresetList: $('user-preset-list'),
     savePresetForm: $('save-preset-form'),
     savePresetInput: $('save-preset-input'),
     savePresetBtn: $('save-preset-btn'),
-    easyNSSlider: $('easy-ns-slider'),
-    easyNSVal: $('easy-ns-val'),
     easyToneSlider: $('easy-tone-slider'),
     easyToneVal: $('easy-tone-val'),
-
-    nsModeOff: $('ns-mode-off'),
-    nsModeEco: $('ns-mode-eco'),
-    nsModeHigh: $('ns-mode-high'),
-    dfInfo: $('df-availability-info'),
-    nsStrengthSlider: $('ns-strength-slider'),
-    nsStrengthVal: $('ns-strength-val'),
+    nsInfo: $('df-availability-info'),
     fxTabs: $('fx-tabs'),
-
-    gateCheckbox: $('gate-enabled-checkbox'),
-    gateThreshSlider: $('gate-thresh-slider'),
-    gateThreshVal: $('gate-thresh-val'),
-    gateReleaseSlider: $('gate-release-slider'),
-    gateReleaseVal: $('gate-release-val'),
-
-    eqCheckbox: $('eq-enabled-checkbox'),
-    eqLowSlider: $('eq-low-slider'),
-    eqLowVal: $('eq-low-val'),
-    eqMidSlider: $('eq-mid-slider'),
-    eqMidVal: $('eq-mid-val'),
-    eqHighSlider: $('eq-high-slider'),
-    eqHighVal: $('eq-high-val'),
-
-    compCheckbox: $('compressor-enabled-checkbox'),
-    compThreshSlider: $('comp-thresh-slider'),
-    compThreshVal: $('comp-thresh-val'),
-    compRatioSlider: $('comp-ratio-slider'),
-    compRatioVal: $('comp-ratio-val'),
-    compAttackSlider: $('comp-attack-slider'),
-    compAttackVal: $('comp-attack-val'),
-    compReleaseSlider: $('comp-release-slider'),
-    compReleaseVal: $('comp-release-val'),
-
-    deesserCheckbox: $('deesser-enabled-checkbox'),
-    deesserThreshSlider: $('deesser-thresh-slider'),
-    deesserThreshVal: $('deesser-thresh-val'),
-    deesserAmountSlider: $('deesser-amount-slider'),
-    deesserAmountVal: $('deesser-amount-val'),
-
-    exciterCheckbox: $('exciter-enabled-checkbox'),
-    exciterFreqSlider: $('exciter-freq-slider'),
-    exciterFreqVal: $('exciter-freq-val'),
-    exciterAmountSlider: $('exciter-amount-slider'),
-    exciterAmountVal: $('exciter-amount-val'),
-    exciterMixSlider: $('exciter-mix-slider'),
-    exciterMixVal: $('exciter-mix-val'),
-
-    vstCheckbox: $('vst-enabled-checkbox'),
     vstPathInput: $('vst-path-input'),
     vstLoadBtn: $('vst-load-btn'),
     vstEditorBtn: $('vst-editor-btn'),
+    vstStatus: $('vst-status'),
+    themeBtn: $('theme-btn'),
+    themeMenu: $('theme-menu'),
 };
 
-// --- Generic helpers ------------------------------------------------------
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const VIEW_BUTTONS = { simple: $('view-mode-simple'), adv: $('view-mode-adv') };
+const NS_BUTTONS = { off: $('ns-mode-off'), eco: $('ns-mode-eco'), high: $('ns-mode-high') };
+const VIZ_BUTTONS = { spec: $('viz-tab-spec'), pulse: $('viz-tab-pulse'), cascade: $('viz-tab-cascade') };
+// Tells whether the effect behind each tab is on.
+const EFFECT_TABS = {
+    'fx-ns': (s) => s.ns_mode !== 'off',
+    'fx-gate': (s) => s.gate_enabled,
+    'fx-eq': (s) => s.eq_enabled,
+    'fx-comp': (s) => s.compressor_enabled,
+    'fx-deess': (s) => s.deesser_enabled,
+    'fx-excite': (s) => s.exciter_enabled,
+    'fx-vst': (s) => s.vst_enabled,
+};
 
+const visualizer = createVisualizer({
+    canvas: $('visualizer-canvas'),
+    inputFill: $('input-meter-fill'),
+    outputFill: $('output-meter-fill'),
+    reduceMotion,
+});
+
+// --- Helpers --------------------------------------------------------------
 function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
 }
 
-function setPressed(el, on) {
-    el.classList.toggle('active', on);
-    el.setAttribute('aria-pressed', String(on));
+function setPressed(buttons, active) {
+    for (const [name, btn] of Object.entries(buttons)) btn.setAttribute('aria-pressed', String(name === active));
 }
 
-function finiteOrNull(v) {
-    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+// `disabled` would drop the keyboard focus from the control that was just used.
+function setBusy(control, busy) {
+    if (busy) control.setAttribute('aria-disabled', 'true');
+    else control.removeAttribute('aria-disabled');
 }
 
-// Single entry point for REST. Throws ApiError carrying the backend's detail message.
-async function api(path, { method = 'GET', body } = {}) {
-    const headers = { 'X-API-Key': API_KEY };
-    const init = { method, headers };
-    if (body !== undefined) {
-        headers['Content-Type'] = 'application/json';
-        init.body = JSON.stringify(body);
+const finiteOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// The view and the display mode are conveniences; without storage they start at the default.
+function remember(name, value) {
+    try {
+        localStorage.setItem(`hushcore.${name}`, value);
+    } catch {
+        // Private windows may refuse storage.
     }
-    const res = await fetch(`${API_BASE}${path}`, init);
-    const text = await res.text();
-    let data = null;
-    if (text) {
-        try {
-            data = JSON.parse(text);
-        } catch {
-            data = text;
-        }
-    }
-    if (!res.ok) {
-        const detail = data && typeof data === 'object' ? data.detail : data;
-        const reason = typeof detail === 'string' && detail ? detail : res.statusText;
-        throw new ApiError(reason ? `${res.status}: ${reason}` : `HTTP ${res.status}`, res.status);
-    }
-    return data;
 }
 
-// --- Toasts ---------------------------------------------------------------
-function showToast(message, variant = 'info', durationMs = 3500) {
+function recall(name, allowed) {
+    try {
+        const value = localStorage.getItem(`hushcore.${name}`);
+        return Object.hasOwn(allowed, value) ? value : null;
+    } catch {
+        return null;
+    }
+}
+
+function showToast(message, variant = 'info', durationMs = 4000) {
     const region = dom.toastRegion;
     while (region.children.length >= TOAST_LIMIT) region.firstElementChild.remove();
-
     const el = document.createElement('div');
     el.className = `toast toast-${variant}`;
     el.textContent = message;
-    region.appendChild(el);
+    region.append(el);
     requestAnimationFrame(() => el.classList.add('show'));
-
     setTimeout(() => {
         el.classList.remove('show');
         setTimeout(() => el.remove(), 300);
     }, durationMs);
 }
 
-// --- Formatting -----------------------------------------------------------
+function showFailure(what, err) {
+    console.error(`${what}:`, err);
+    showToast(`${what.replace(/\.$/, '')}. ${err.message}`, 'error', 6000);
+}
+
+// --- Range controls -------------------------------------------------------
 const fmtGain = (v) => `${v.toFixed(2)}x`;
 const fmtPct = (v) => `${v}%`;
 const fmtDb = (v) => `${v} dB`;
@@ -258,676 +189,491 @@ const fmtSignedDb = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
 const fmtMs = (v) => `${v} ms`;
 const fmtRatio = (v) => `${v.toFixed(1)}:1`;
 const fmtHz = (v) => `${v} Hz`;
+const PERCENT = { toUI: (v) => Math.round(v * 100), toStored: (v) => v / 100 };
 
-// --- Range controls -------------------------------------------------------
-// Each slider maps to one setting key. Several sliders may share a key (the Easy and
-// Advanced noise-reduction sliders); they are kept in sync.
-const identity = (v) => v;
-const PERCENT = {
-    toUI: (v) => Math.round(v * 100),
-    toStored: (v) => v / 100,
-};
+// Each suppressor has a strength of its own; the sliders set the one that is heard.
+const strengthKey = () => (hqAiActive() ? 'ns_high_strength' : 'ns_eco_strength');
 
-function range(key, slider, out, fmt, opts = {}) {
-    return { key, slider, out, fmt, toUI: identity, toStored: identity, ...opts };
+// `key` is a setting name, or a function returning one.
+function range(key, id, fmt, opts = {}) {
+    const same = (v) => v;
+    return { key, slider: $(`${id}-slider`), out: $(`${id}-val`), fmt, toUI: same, toStored: same, ...opts };
 }
 
+const syncTone = () => syncToneSlider();
 const RANGE_CONTROLS = [
-    range('input_gain', dom.inputGainSlider, dom.inputGainVal, fmtGain),
-    range('output_gain', dom.outputGainSlider, dom.outputGainVal, fmtGain),
-    range('ns_eco_strength', dom.easyNSSlider, dom.easyNSVal, fmtPct, {
+    range('input_gain', 'input-gain', fmtGain),
+    range('output_gain', 'output-gain', fmtGain),
+    range(strengthKey, 'easy-ns', fmtPct, {
         ...PERCENT,
         onInput: () => { if (settings.ns_mode === 'off') setNSMode('eco'); },
     }),
-    range('ns_eco_strength', dom.nsStrengthSlider, dom.nsStrengthVal, fmtPct, PERCENT),
-    range('gate_threshold_db', dom.gateThreshSlider, dom.gateThreshVal, fmtDb, {
-        onInput: () => updateGateMarker(settings),
-    }),
-    range('gate_release_ms', dom.gateReleaseSlider, dom.gateReleaseVal, fmtMs),
-    range('eq_low_gain_db', dom.eqLowSlider, dom.eqLowVal, fmtSignedDb, { onInput: () => syncToneSlider(settings) }),
-    range('eq_mid_gain_db', dom.eqMidSlider, dom.eqMidVal, fmtSignedDb, { onInput: () => syncToneSlider(settings) }),
-    range('eq_high_gain_db', dom.eqHighSlider, dom.eqHighVal, fmtSignedDb, { onInput: () => syncToneSlider(settings) }),
-    range('compressor_threshold_db', dom.compThreshSlider, dom.compThreshVal, fmtDb),
-    range('compressor_ratio', dom.compRatioSlider, dom.compRatioVal, fmtRatio),
-    range('compressor_attack_ms', dom.compAttackSlider, dom.compAttackVal, fmtMs),
-    range('compressor_release_ms', dom.compReleaseSlider, dom.compReleaseVal, fmtMs),
-    range('deesser_threshold_db', dom.deesserThreshSlider, dom.deesserThreshVal, fmtDb),
-    range('deesser_amount', dom.deesserAmountSlider, dom.deesserAmountVal, fmtPct, PERCENT),
-    range('exciter_frequency', dom.exciterFreqSlider, dom.exciterFreqVal, fmtHz),
-    range('exciter_amount', dom.exciterAmountSlider, dom.exciterAmountVal, fmtPct, PERCENT),
-    range('exciter_mix', dom.exciterMixSlider, dom.exciterMixVal, fmtPct, PERCENT),
+    range(strengthKey, 'ns-strength', fmtPct, PERCENT),
+    range('gate_threshold_db', 'gate-thresh', fmtDb, { onInput: () => renderGateMarker() }),
+    range('gate_release_ms', 'gate-release', fmtMs),
+    range('eq_low_gain_db', 'eq-low', fmtSignedDb, { onInput: syncTone }),
+    range('eq_mid_gain_db', 'eq-mid', fmtSignedDb, { onInput: syncTone }),
+    range('eq_high_gain_db', 'eq-high', fmtSignedDb, { onInput: syncTone }),
+    range('compressor_threshold_db', 'comp-thresh', fmtDb),
+    range('compressor_ratio', 'comp-ratio', fmtRatio),
+    range('compressor_attack_ms', 'comp-attack', fmtMs),
+    range('compressor_release_ms', 'comp-release', fmtMs),
+    range('deesser_threshold_db', 'deesser-thresh', fmtDb),
+    range('deesser_amount', 'deesser-amount', fmtPct, PERCENT),
+    range('exciter_frequency', 'exciter-freq', fmtHz),
+    range('exciter_amount', 'exciter-amount', fmtPct, PERCENT),
+    range('exciter_mix', 'exciter-mix', fmtPct, PERCENT),
 ];
+const keyOf = (c) => (typeof c.key === 'function' ? c.key() : c.key);
 
-function renderRange(c, stored) {
-    const ui = c.toUI(stored);
-    c.slider.value = ui;
-    c.out.textContent = c.fmt(ui);
+function renderRange(c) {
+    const stored = settings[keyOf(c)];
+    if (stored === undefined) return;
+    c.slider.value = c.toUI(stored);
+    renderSliderText(c.slider, c.out, c.fmt(c.toUI(stored)));
+}
+
+function renderSliderText(slider, out, text) {
+    setText(out, text);
+    slider.setAttribute('aria-valuetext', text);
+    const min = Number(slider.min);
+    const max = Number(slider.max);
+    const at = ((Number(slider.value) - min) / (max - min)) * 100;
+    // A scale around zero fills from its middle, any other from its start.
+    const origin = slider.dataset.centre !== undefined || (min < 0 && max > 0) ? 50 : 0;
+    slider.style.setProperty('--lo', `${Math.min(origin, at)}%`);
+    slider.style.setProperty('--hi', `${Math.max(origin, at)}%`);
 }
 
 function bindRange(c) {
     c.slider.addEventListener('input', () => {
-        const ui = Number(c.slider.value);
-        const stored = c.toStored(ui);
-        c.out.textContent = c.fmt(ui);
-        for (const other of RANGE_CONTROLS) {
-            if (other !== c && other.key === c.key) renderRange(other, stored);
-        }
-        sendThrottled(c.key, stored);
-        if (c.onInput) c.onInput(stored);
+        const key = keyOf(c);
+        sendThrottled(key, c.toStored(Number(c.slider.value)));
+        for (const control of RANGE_CONTROLS) if (keyOf(control) === key) renderRange(control);
+        if (c.onInput) c.onInput();
     });
 }
 
-// Checkbox toggles
 const CHECK_CONTROLS = [
-    { key: 'monitor_enabled', el: dom.monitorCheckbox, onChange: () => { dom.monitorSelect.disabled = !settings.monitor_enabled; } },
-    { key: 'gate_enabled', el: dom.gateCheckbox, onChange: () => updateGateMarker(settings) },
-    { key: 'eq_enabled', el: dom.eqCheckbox, onChange: () => syncToneSlider(settings) },
-    { key: 'compressor_enabled', el: dom.compCheckbox },
-    { key: 'deesser_enabled', el: dom.deesserCheckbox },
-    { key: 'exciter_enabled', el: dom.exciterCheckbox },
-    { key: 'vst_enabled', el: dom.vstCheckbox },
+    { key: 'monitor_enabled', el: $('monitor-enabled-checkbox') },
+    { key: 'gate_enabled', el: $('gate-enabled-checkbox') },
+    { key: 'eq_enabled', el: $('eq-enabled-checkbox') },
+    { key: 'compressor_enabled', el: $('compressor-enabled-checkbox') },
+    { key: 'deesser_enabled', el: $('deesser-enabled-checkbox') },
+    { key: 'exciter_enabled', el: $('exciter-enabled-checkbox') },
 ];
+const vstCheckbox = $('vst-enabled-checkbox');
 
-const NS_BUTTONS = { off: dom.nsModeOff, eco: dom.nsModeEco, high: dom.nsModeHigh };
-const VIZ_BUTTONS = { spec: dom.vizTabSpec, pulse: dom.vizTabPulse, cascade: dom.vizTabCascade };
-
-// --- Canvas ---------------------------------------------------------------
-const ctx = dom.canvas.getContext('2d');
-
-function resizeCanvas() {
-    dpr = window.devicePixelRatio || 1;
-    const rect = dom.canvas.getBoundingClientRect();
-    canvasW = rect.width;
-    canvasH = rect.height;
-    dom.canvas.width = Math.max(1, Math.round(canvasW * dpr));
-    dom.canvas.height = Math.max(1, Math.round(canvasH * dpr));
-    // Assigning width/height resets the context, and setTransform replaces the
-    // transform outright. Calling scale() here would compound on every resize.
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    barGradient = ctx.createLinearGradient(0, canvasH, 0, 0);
-    barGradient.addColorStop(0, '#00f2fe');
-    barGradient.addColorStop(0.6, '#9d4edd');
-    barGradient.addColorStop(1, '#ff007f');
+// --- Writing settings -----------------------------------------------------
+function reportWarning(warning) {
+    // The same warning comes back with every step of a slider; say it once.
+    if (warning && warning !== lastWarning) showToast(warning, 'error', 7000);
+    lastWarning = warning || null;
 }
 
-resizeCanvas();
-new ResizeObserver(() => resizeCanvas()).observe(dom.canvas.parentElement);
-window.addEventListener('resize', resizeCanvas);
-
-function startVisualizer() {
-    if (!rafId && !document.hidden) rafId = requestAnimationFrame(drawFrame);
+function noteChange(key, value) {
+    settings[key] = value;
+    changedAt.set(key, ++changeCount);
 }
 
-function stopVisualizer() {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
+/** Takes over the backend's settings, except what was changed here after `since`. */
+function takeSettings(snapshot, since) {
+    const newer = [...changedAt].filter(([, at]) => at > since).map(([key]) => [key, settings[key]]);
+    settings = { ...snapshot, ...Object.fromEntries(newer) };
+    renderSettings();
 }
 
-document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopVisualizer();
-    else startVisualizer();
-});
+function pushSetting(key, value) {
+    return sendSetting(key, value).then(
+        (reply) => reportWarning(reply && reply.warning),
+        (err) => {
+            console.error(`Failed to save ${key}:`, err);
+            // Show what the backend really uses, not what was refused.
+            clearTimeout(reloadTimer);
+            reloadTimer = setTimeout(() => loadSettings().catch(() => {}), 100);
+            const now = Date.now();
+            if (now - lastSaveErrorAt < 5000) return;
+            lastSaveErrorAt = now;
+            showToast(`Setting not saved. ${err.message}`, 'error', 6000);
+        }
+    );
+}
 
-function drawFrame() {
-    rafId = requestAnimationFrame(drawFrame);
+function changeSetting(key, value) {
+    noteChange(key, value);
+    renderSettings();
+    return pushSetting(key, value);
+}
 
-    dom.inputMeterFill.style.transform = `scaleX(${dbToPercent(inputLevelSmoothed) / 100})`;
-    dom.outputMeterFill.style.transform = `scaleX(${dbToPercent(outputLevelSmoothed) / 100})`;
-
-    for (let i = 0; i < 64; i++) {
-        smoothedFFT[i] = smoothedFFT[i] * 0.8 + (rawFFTData[i] || 0) * 0.2;
+// Sends the first change at once, then at most one message per interval, always the latest value.
+function sendThrottled(key, value) {
+    noteChange(key, value);
+    updateActivePreset();
+    const waiting = throttles.get(key);
+    if (waiting) {
+        waiting.value = value;
+        waiting.pending = true;
+        return;
     }
+    const slot = { value, pending: true, timer: 0 };
+    throttles.set(key, slot);
+    flushSlot(key, slot);
+}
 
-    ctx.fillStyle = '#08080c';
-    ctx.fillRect(0, 0, canvasW, canvasH);
+function flushSlot(key, slot) {
+    if (!slot.pending) {
+        throttles.delete(key);
+        return;
+    }
+    slot.pending = false;
+    pushSetting(key, slot.value);
+    slot.timer = setTimeout(flushSlot, SETTING_SEND_INTERVAL_MS, key, slot);
+}
 
-    if (currentVizMode === 'spec') {
-        drawSpectrum(canvasW, canvasH);
-    } else if (currentVizMode === 'pulse') {
-        drawPulse(canvasW, canvasH);
-    } else {
-        cascadeHistory.push(smoothedFFT.slice());
-        if (cascadeHistory.length > maxCascadeFrames) cascadeHistory.shift();
-        drawCascade(canvasW, canvasH);
+/** Sends what the sliders still hold back and waits until the backend has everything. */
+async function finishSliderWrites() {
+    for (const [key, slot] of throttles) {
+        clearTimeout(slot.timer);
+        if (slot.pending) pushSetting(key, slot.value);
+    }
+    throttles.clear();
+    await settingsSettled();
+}
+
+// --- Rendering settings ---------------------------------------------------
+function renderSettings() {
+    for (const c of CHECK_CONTROLS) c.el.checked = Boolean(settings[c.key]);
+    vstCheckbox.checked = Boolean(settings.vst_enabled);
+    for (const c of RANGE_CONTROLS) renderRange(c);
+    dom.monitorSelect.disabled = !settings.monitor_enabled;
+    dom.audioModeCheckbox.checked = settings.audio_mode === 'exclusive';
+    dom.bufferSizeSelect.value = String(settings.buffer_size);
+    setPressed(NS_BUTTONS, settings.ns_mode);
+    renderGateMarker();
+    renderNoiseInfo();
+    syncToneSlider();
+    renderEffectTabs();
+    renderVstStatus();
+    renderEngineMode();
+    updateActivePreset();
+}
+
+function renderGateMarker() {
+    dom.gateMarker.hidden = !settings.gate_enabled;
+    dom.gateMarker.style.bottom = `${meterPosition(finiteOr(settings.gate_threshold_db, SILENCE_DB)) * 100}%`;
+}
+
+function renderEffectTabs() {
+    for (const [id, isOn] of Object.entries(EFFECT_TABS)) {
+        const tab = $(id);
+        const on = Boolean(isOn(settings));
+        tab.classList.toggle('on', on);
+        tab.setAttribute('aria-label', `${tab.textContent}, ${on ? 'on' : 'off'}`);
     }
 }
 
-function drawSpectrum(w, h) {
-    const barCount = 36;
-    const padding = 2.5;
-    const barWidth = (w - (barCount - 1) * padding) / barCount;
+async function setNSMode(mode) {
+    nsModeWrites += 1;
+    await changeSetting('ns_mode', mode);
+    // The next metrics tell which engine runs now; until then the old ones are still shown.
+    setTimeout(() => {
+        nsModeWrites -= 1;
+        renderNoiseInfo();
+    }, 300);
+}
 
-    for (let i = 0; i < barCount; i++) {
-        const val = smoothedFFT[Math.floor((i / barCount) * 40)] || 0;
-        const barHeight = Math.max(2, val * (h - 15));
-        const x = i * (barWidth + padding);
-        const y = h - barHeight;
+function hqAiActive() {
+    return Boolean(
+        settings.ns_mode === 'high' && live && live.engine === 'python' && live.df_available
+        && live.sample_rate === HQ_AI_SAMPLE_RATE
+    );
+}
 
-        ctx.fillStyle = barGradient;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(x, y, barWidth, barHeight, [2, 2, 0, 0]);
-        else ctx.rect(x, y, barWidth, barHeight);
-        ctx.fill();
-
-        // Peak cap; a solid fill is cheaper than a shadow blur on every bar.
-        if (val > 0.45) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x, y, barWidth, 1.5);
+function renderNoiseInfo() {
+    let short = 'Off';
+    let text = 'Noise suppression is off.';
+    if (settings.ns_mode === 'eco') {
+        text = 'Eco DSP: light spectral noise reduction, no AI.';
+    } else if (settings.ns_mode === 'high') {
+        short = 'Not in use';
+        if (hqAiActive()) {
+            short = 'Active';
+            text = 'HQ AI: DeepFilterNet runs on this computer’s CPU.';
+        } else if (!live) {
+            short = '--';
+            text = 'Waiting for the audio engine.';
+        } else if (nsModeWrites > 0) {
+            short = 'Loading';
+            text = 'Switching to HQ AI...';
+        } else if (live.engine === 'native' && engineState && engineState.mode === 'native') {
+            text = 'Eco DSP is used instead: the Native engine has no HQ AI. Set the audio engine to Auto or Python.';
+        } else if (live.engine === 'native' || !live.df_available) {
+            const launcher = virtualDevice && virtualDevice.platform === 'windows' ? 'run.bat --ai' : './run.sh --ai';
+            text = `Eco DSP is used instead: HQ AI is not installed or did not load. “${launcher}” installs it.`;
+        } else {
+            text = `Eco DSP is used instead: HQ AI needs 48 kHz, and the microphone runs at ${live.sample_rate / 1000} kHz.`;
         }
     }
+    setText(dom.aiStatus, short);
+    setText(dom.nsInfo, text);
 }
 
-// Not a real waveform: the backend sends FFT bins only, so this is driven by band energy.
-function drawPulse(w, h) {
-    const centerY = h / 2;
-    const points = 80;
-
-    let energy = smoothedFFT.reduce((a, b) => a + b, 0) / 64;
-    if (!gateOpen) energy = 0;
-    const time = reduceMotion.matches ? 0 : Date.now() * 0.015;
-
-    ctx.beginPath();
-    for (let i = 0; i < points; i++) {
-        const x = (i / (points - 1)) * w;
-        let displacement = 0;
-        if (energy > 0.04) {
-            displacement =
-                Math.sin(i * 0.2 + time) * 10 * (smoothedFFT[4] || 0.1) +
-                Math.sin(i * 0.4 - time * 1.2) * 6 * (smoothedFFT[10] || 0.1);
-            const taper = Math.sin((i / (points - 1)) * Math.PI);
-            displacement *= taper * (energy * 2.0);
-        }
-        const y = centerY + displacement;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+// The Easy view's tone slider reflects the EQ shape.
+function syncToneSlider() {
+    let idx = 1;
+    if (settings.eq_enabled) {
+        if (settings.eq_low_gain_db > 2.0 && settings.eq_high_gain_db < -1.0) idx = 0;
+        else if (settings.eq_low_gain_db < 0.0 && settings.eq_high_gain_db > 2.0) idx = 2;
     }
-
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = 'rgba(0, 242, 254, 0.2)';
-    ctx.stroke();
-
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#00f2fe';
-    ctx.stroke();
+    dom.easyToneSlider.value = idx;
+    renderSliderText(dom.easyToneSlider, dom.easyToneVal, TONE_STEPS[idx].label);
 }
 
-function drawCascade(w, h) {
-    if (cascadeHistory.length === 0) return;
-
-    const points = 36;
-    const stepX = w / (points - 1);
-    const offsetX = 0.8;
-    const offsetY = 2.2;
-
-    for (let f = 0; f < cascadeHistory.length; f++) {
-        const fftFrame = cascadeHistory[f];
-        const pct = f / (cascadeHistory.length - 1); // 0 = oldest, 1 = newest
-
-        const startXOffset = (cascadeHistory.length - 1 - f) * offsetX;
-        const startYOffset = (cascadeHistory.length - 1 - f) * offsetY;
-
-        ctx.beginPath();
-        for (let i = 0; i < points; i++) {
-            const x = startXOffset + i * stepX * 0.95;
-            const amplitude = (fftFrame[i] || 0) * (h * 0.35);
-            const y = (h - 10) - startYOffset - amplitude;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        }
-
-        ctx.lineWidth = 1 + pct * 0.8;
-        const alpha = 0.08 + pct * 0.5;
-        const hue = 180 + (1 - pct) * 120; // neon cyan to neon purple
-        ctx.strokeStyle = `hsla(${hue}, 100%, 65%, ${alpha})`;
-        ctx.stroke();
-    }
+function applyToneStep(idx) {
+    const step = TONE_STEPS[idx];
+    const updates = { eq_enabled: true, eq_low_gain_db: step.low, eq_mid_gain_db: step.mid, eq_high_gain_db: step.high };
+    for (const [key, value] of Object.entries(updates)) noteChange(key, value);
+    renderSettings();
+    for (const [key, value] of Object.entries(updates)) pushSetting(key, value);
 }
 
-function setVizMode(mode) {
-    currentVizMode = mode;
-    for (const [name, btn] of Object.entries(VIZ_BUTTONS)) setPressed(btn, name === mode);
+// --- Loading --------------------------------------------------------------
+async function loadSettings() {
+    // A change still on its way would be missing from the reply.
+    await finishSliderWrites();
+    const since = changeCount;
+    takeSettings(await api('/api/settings'), since);
 }
 
-function dbToPercent(db) {
-    if (db <= -60) return 0;
-    if (db >= 0) return 100;
-    return ((db + 60) / 60) * 100;
+async function loadDevices() {
+    const list = await api('/api/devices');
+    virtualDevice = list.virtual_device;
+    fillDevices(dom.inputSelect, list.inputs, 'System default microphone', settings.input_device);
+    fillDevices(dom.outputSelect, list.outputs, 'Automatic (HushCore Sink if installed)', settings.output_device);
+    // Monitoring through the sink would send the voice to other apps twice.
+    const speakers = list.outputs.filter((d) => !isHushCoreSink(d.name));
+    fillDevices(dom.monitorSelect, speakers, 'System default output', settings.monitor_device);
+    renderRouting();
+    renderNoiseInfo();
 }
 
-// --- Data loading ---------------------------------------------------------
-async function fetchSettings() {
-    settings = await api('/api/settings');
-    applySettingsToUI(settings);
-}
-
-async function fetchDevices() {
-    populateDevices(await api('/api/devices'));
-}
-
-async function fetchVirtualDevice() {
-    virtualDevice = await api('/api/virtual-device');
-    renderVirtualDevice();
-    updateRoutingWarning();
-}
-
-async function fetchPresets() {
+async function loadPresets() {
     const data = await api('/api/presets');
     presets = { builtin: data.builtin || {}, user: data.user || {} };
     renderUserPresets();
 }
 
+async function loadEngine() {
+    engineState = await api('/api/engine');
+    renderEngineMode();
+    renderNoiseInfo();
+}
+
 async function loadAll() {
-    const failures = [];
-    const steps = [
-        ['settings', fetchSettings],
-        ['devices', fetchDevices],
-        ['virtual microphone', fetchVirtualDevice],
-        ['presets', fetchPresets],
-        ['engine', fetchEngine],
-    ];
-    for (const [name, load] of steps) {
+    const failed = [];
+    const load = async (name, step) => {
         try {
-            await load();
+            await step();
         } catch (err) {
             console.error(`Failed to load ${name}:`, err);
-            failures.push(name);
+            failed.push(name);
         }
-    }
-    if (failures.length) {
-        showToast(`Could not load ${failures.join(', ')}. Check that HushCore is running.`, 'error', 6000);
-    }
+    };
+    await load('settings', loadSettings); // the device lists need the saved device names
+    await Promise.all([load('devices', loadDevices), load('presets', loadPresets), load('engine', loadEngine)]);
+    if (failed.length) showToast(`Could not load: ${failed.join(', ')}. Check that HushCore is running.`, 'error', 7000);
 }
 
-// --- Devices & routing ----------------------------------------------------
-function fillSelect(select, items, placeholder) {
-    const nodes = [];
-    if (placeholder !== undefined) nodes.push(new Option(placeholder, ''));
-    for (const d of items) nodes.push(new Option(d.name, d.name));
-    select.replaceChildren(...nodes);
+// --- Devices and routing --------------------------------------------------
+const isHushCoreSink = (name) => String(name).toLowerCase().includes(HUSHCORE_SINK_NAME);
+
+function fillDevices(select, items, defaultLabel, saved) {
+    const options = [new Option(defaultLabel, ''), ...items.map((d) => new Option(d.name, d.name))];
+    // An unplugged device stays selected, so the list shows what the engine will look for.
+    if (saved && !items.some((d) => d.name === saved)) options.push(new Option(`${saved} (not connected)`, saved));
+    select.replaceChildren(...options);
+    select.value = saved || '';
 }
 
-function populateDevices(list) {
-    fillSelect(dom.inputSelect, list.inputs, 'System default microphone');
-    if (settings.input_device) dom.inputSelect.value = settings.input_device;
-
-    fillSelect(dom.outputSelect, list.outputs, 'Auto (HushCore Sink if installed)');
-    if (settings.output_device) dom.outputSelect.value = settings.output_device;
-
-    fillSelect(dom.monitorSelect, list.outputs, 'Select headphones...');
-    if (settings.monitor_device) dom.monitorSelect.value = settings.monitor_device;
-
-    updateRoutingWarning();
-}
-
-function isHushCoreSink(name) {
-    return String(name).toLowerCase().includes(HUSHCORE_SINK_NAME);
-}
-
-function renderVirtualDevice() {
-    const status = virtualDevice;
-    const installed = Boolean(status && status.installed);
-    const command = status && !installed ? status.install_command : null;
-    dom.virtualDeviceStatus.classList.toggle('installed', installed);
-    dom.virtualDeviceStatus.classList.toggle('missing', Boolean(status) && !installed);
-
-    dom.virtualDeviceLabel.replaceChildren();
-    if (!status) {
-        dom.virtualDeviceLabel.textContent = 'HushCore Microphone: checking...';
+function renderRouting() {
+    const selected = dom.outputSelect.value;
+    const installed = Boolean(virtualDevice && virtualDevice.installed);
+    let ok = false;
+    let title;
+    let body;
+    if (selected && !isHushCoreSink(selected)) {
+        title = 'Other apps cannot hear you';
+        body = `Your voice plays on “${selected}” only. Choose HushCore Sink to use it as a microphone in other apps.`;
     } else if (installed) {
-        dom.virtualDeviceLabel.textContent = 'HushCore Microphone: installed';
+        ok = true;
+        title = 'Virtual microphone ready';
+        body = 'In Discord, OBS or Zoom, choose “HushCore Microphone” as the microphone.';
     } else {
-        dom.virtualDeviceLabel.append('HushCore Microphone: not installed');
-        if (command) {
-            const code = document.createElement('code');
-            code.textContent = command;
-            dom.virtualDeviceLabel.append(' — run ', code);
-        }
+        title = 'Virtual microphone not installed';
+        body = virtualDevice && virtualDevice.install_command
+            ? 'Other apps need it to receive your voice. Run this command in the HushCore folder, then press Refresh.'
+            : 'Other apps need it to receive your voice. Install it for this platform, then press Refresh.';
     }
-    dom.virtualDeviceCopy.hidden = !command;
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    dom.routingNotice.replaceChildren(strong, body);
+    dom.routingNotice.classList.toggle('success', ok);
+
+    const command = !installed && virtualDevice ? virtualDevice.install_command : null;
+    dom.installCommand.hidden = !command;
+    setText(dom.installCommandText, command || '');
 }
 
 async function copyInstallCommand() {
-    const command = virtualDevice && virtualDevice.install_command;
-    if (!command) return;
     try {
-        await navigator.clipboard.writeText(command);
-        showToast('Install command copied.', 'success', 2500);
+        await navigator.clipboard.writeText(dom.installCommandText.textContent);
+        showToast('Command copied.', 'success', 2500);
     } catch {
-        showToast('Could not copy. Select the command and copy it instead.', 'error');
+        window.getSelection().selectAllChildren(dom.installCommandText);
+        showToast('Could not copy. The command is selected; press Ctrl+C or Cmd+C.', 'error');
     }
 }
 
-function setRoutingBanner(variant, title, body) {
-    const box = dom.routingTipBox;
-    box.className = `warning-banner ${variant}`;
-    box.replaceChildren();
-    if (title) {
-        const strong = document.createElement('strong');
-        strong.textContent = title;
-        box.append(strong, document.createElement('br'));
+async function refreshDevices() {
+    if (refreshing) return;
+    refreshing = true;
+    setBusy(dom.refreshDevicesBtn, true);
+    dom.refreshDevicesBtn.classList.add('spinning');
+    try {
+        await loadDevices();
+    } catch (err) {
+        showFailure('Could not refresh the devices', err);
+    } finally {
+        refreshing = false;
+        setBusy(dom.refreshDevicesBtn, false);
+        dom.refreshDevicesBtn.classList.remove('spinning');
     }
-    box.append(body);
-}
-
-function updateRoutingWarning() {
-    const selected = dom.outputSelect.value;
-    if (selected && !isHushCoreSink(selected)) {
-        setRoutingBanner(
-            'warning',
-            'Not the HushCore Sink.',
-            'You hear yourself through this output, and other apps receive nothing. Choose "HushCore Sink" to use the virtual microphone.'
-        );
-        return;
-    }
-    if (!virtualDevice) {
-        setRoutingBanner('warning', 'Checking the virtual microphone...', '');
-        return;
-    }
-    const sinkActive = selected ? isHushCoreSink(selected) : virtualDevice.installed;
-    if (sinkActive) {
-        setRoutingBanner('success', 'Virtual microphone active.', VIRTUAL_MIC_HINT);
-        return;
-    }
-    const command = virtualDevice.install_command;
-    setRoutingBanner(
-        'warning',
-        'HushCore Sink is not installed.',
-        command
-            ? `Install the virtual microphone with: ${command}`
-            : 'Install the HushCore virtual microphone for this platform, then refresh the devices.'
-    );
-}
-
-// --- Settings writes ------------------------------------------------------
-function reportSaveFailure(key, err) {
-    console.error(`Failed to save ${key}:`, err);
-    // Slider drags can fail many times in a row; one toast per burst is enough.
-    const now = Date.now();
-    if (now - lastSaveErrorAt > 5000) {
-        lastSaveErrorAt = now;
-        showToast('Could not save a setting. Check the connection to HushCore.', 'error');
-    }
-}
-
-// Prefers the open socket. Falls back to REST so changes made while the socket is down are not lost.
-function sendSettingUpdate(key, value) {
-    if (socket && socketReady && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ action: 'update_setting', key, value }));
-        return Promise.resolve();
-    }
-    return api('/api/settings', { method: 'POST', body: { key, value } });
-}
-
-function pushSetting(key, value) {
-    sendSettingUpdate(key, value).catch((err) => reportSaveFailure(key, err));
-}
-
-function sendConfigChange(key, value) {
-    settings[key] = value;
-    updateActivePreset();
-    pushSetting(key, value);
-}
-
-// Slider updates: sends the first change at once, then at most one message per interval,
-// always carrying the latest value.
-function sendThrottled(key, value) {
-    settings[key] = value;
-    updateActivePreset();
-
-    let slot = throttles.get(key);
-    if (!slot) {
-        slot = { timer: null, pending: false, latest: value };
-        throttles.set(key, slot);
-    }
-    slot.latest = value;
-
-    if (slot.timer) {
-        slot.pending = true;
-        return;
-    }
-
-    pushSetting(key, value);
-    const flush = () => {
-        if (slot.pending) {
-            slot.pending = false;
-            pushSetting(key, slot.latest);
-            slot.timer = setTimeout(flush, SETTING_SEND_INTERVAL_MS);
-        } else {
-            slot.timer = null;
-        }
-    };
-    slot.timer = setTimeout(flush, SETTING_SEND_INTERVAL_MS);
-}
-
-function sendBulkConfig(updates) {
-    Object.assign(settings, updates);
-    updateActivePreset();
-    for (const [key, value] of Object.entries(updates)) pushSetting(key, value);
-}
-
-// --- WebSocket ------------------------------------------------------------
-function setConnectionState(connected, label = connected ? 'CONNECTED' : 'DISCONNECTED - RETRYING') {
-    dom.connIndicator.classList.toggle('connected', connected);
-    dom.connIndicator.classList.toggle('disconnected', !connected);
-    setText(dom.connIndicator, label);
-}
-
-function connectWebSocket() {
-    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-
-    const ws = new WebSocket(WS_URL);
-    socket = ws;
-    socketReady = false;
-
-    ws.onopen = () => {
-        ws.send(JSON.stringify({ action: 'auth', token: API_KEY }));
-    };
-
-    let authenticated = false;
-    ws.onmessage = (event) => {
-        let msg;
-        try {
-            msg = JSON.parse(event.data);
-        } catch {
-            return;
-        }
-        if (!authenticated) {
-            if (msg && msg.action === 'auth_ok' && socket === ws) {
-                authenticated = true;
-                socketReady = true;
-                reconnectDelay = WS_RETRY_MIN_MS;
-                setConnectionState(true);
-            }
-            return;
-        }
-        updateUIWithMetrics(msg);
-    };
-
-    ws.onclose = (event) => {
-        if (socket !== ws) return;
-        socket = null;
-        socketReady = false;
-        if (event.code === WS_AUTH_FAILED_CODE) {
-            // The key will not change until the page reloads, so retrying would only spam the server.
-            setConnectionState(false, WS_AUTH_FAILED_LABEL);
-            return;
-        }
-        setConnectionState(false);
-        scheduleReconnect();
-    };
-
-    ws.onerror = () => {
-        console.warn('HushCore WebSocket error. Reconnecting.');
-    };
-}
-
-function scheduleReconnect() {
-    if (reconnectTimer) return;
-    reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        connectWebSocket();
-    }, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 2, WS_RETRY_MAX_MS);
 }
 
 // --- Live metrics ---------------------------------------------------------
-function updateUIWithMetrics(m) {
-    setEngineState(Boolean(m.is_running), Boolean(m.reconnecting));
-    setAiState(Boolean(m.df_available));
-    setGateState(Boolean(m.gate_state));
+function onMetrics(m) {
+    const before = live;
+    live = m;
+    const running = Boolean(m.is_running);
+    const level = (v) => finiteOr(v, SILENCE_DB);
 
-    inputLevelSmoothed = inputLevelSmoothed * 0.7 + (m.input_rms ?? -60) * 0.3;
-    outputLevelSmoothed = outputLevelSmoothed * 0.7 + (m.output_rms ?? -60) * 0.3;
+    visualizer.update({
+        running,
+        gateOpen: Boolean(m.gate_state),
+        input: level(m.input_rms),
+        output: level(m.output_rms),
+        bands: Array.isArray(m.fft_data) ? m.fft_data : [],
+    });
+    renderPowerState(running, Boolean(m.reconnecting));
+    renderGateState(running, Boolean(m.gate_state));
+    dom.clipIndicator.hidden = !m.clipping; // the backend holds it long enough to be seen
+    renderMeterText(running, level(m.input_rms), level(m.output_rms), Boolean(m.clipping));
+    renderReadout(m, running);
+    announceEvents(m);
 
-    if (Array.isArray(m.fft_data)) rawFFTData.splice(0, rawFFTData.length, ...m.fft_data);
-
-    isVstFailed = Boolean(m.vst_failed);
-
-    updateStatusStrip(m);
-    if (m.clipping === true) flashClip();
-}
-
-function setEngineState(running, reconnecting = false) {
-    if (running === engineRunning && reconnecting === engineReconnecting) return;
-    engineRunning = running;
-    engineReconnecting = reconnecting;
-    dom.engineStatus.textContent = reconnecting ? 'RECONNECTING…' : running ? 'RUNNING' : 'STOPPED';
-    dom.engineStatus.className = `status-value ${reconnecting ? 'status-reconnecting' : running ? 'status-running' : 'status-stopped'}`;
-    dom.powerBtn.textContent = running ? 'STOP ENGINE' : 'START ENGINE';
-    dom.powerBtn.classList.toggle('power-running', running);
-}
-
-function setAiState(available) {
-    if (available === aiAvailable) return;
-    aiAvailable = available;
-    dom.aiStatus.textContent = available ? 'ACTIVE' : 'UNAVAILABLE';
-    dom.aiStatus.className = `status-value ${available ? 'status-available' : 'status-unavailable'}`;
-    dom.dfInfo.textContent = available
-        ? 'HQ AI is active. DeepFilterNet runs on the CPU.'
-        : 'HQ AI is unavailable (PyTorch not installed). Eco DSP is in use.';
-    dom.dfInfo.classList.toggle('ok', available);
-    dom.dfInfo.classList.toggle('off', !available);
-}
-
-function setGateState(open) {
-    if (open === gateOpen) return;
-    gateOpen = open;
-    dom.gateLed.className = `led ${open ? 'led-open' : 'led-closed'}`;
-    dom.gateText.textContent = open ? 'OPEN (TRANSMITTING)' : 'MUTED (GATE CLOSED)';
-    dom.gateText.className = open ? 'gate-open' : 'gate-closed';
-}
-
-function updateStatusStrip(m) {
-    const rate = finiteOrNull(m.sample_rate);
-    const latency = finiteOrNull(m.latency_ms);
-    const cpu = finiteOrNull(m.cpu_load);
-
-    setText(dom.statusRate, rate && rate > 0 ? `${(rate / 1000).toFixed(1).replace(/\.0$/, '')} kHz` : '-- kHz');
-    setText(dom.statusLatency, latency !== null ? `${Math.round(latency)} ms` : '-- ms');
-    setText(dom.statusCpu, cpu !== null ? `CPU ${Math.round(Math.min(100, Math.max(0, cpu)))}%` : 'CPU --');
-
-    const native = m.engine === 'native';
-    const exclusive = native && m.engine_mode === 'exclusive';
-    const engineKey = native ? (exclusive ? 'native-exclusive' : 'native-shared') : 'python';
-    if (engineKey !== shownEngine) {
-        shownEngine = engineKey;
-        const label = native ? `NATIVE · ${exclusive ? 'EXCLUSIVE' : 'SHARED'}` : 'PYTHON';
-        setText(dom.statusEngine, label);
-        dom.statusEngine.classList.toggle('native', native);
-        dom.statusEngine.title = native
-            ? `Audio engine: native Rust engine, ${exclusive ? 'exclusive' : 'shared'} mode`
-            : 'Audio engine: Python engine (VST3 hosting and HQ AI)';
-        // The buffer size select only configures the Python engine.
-        dom.bufferSizeSelect.disabled = native;
+    if (!before || before.engine !== m.engine) {
+        // The engine can change on its own: VST3, HQ AI, or a native engine that failed to start.
+        loadEngine().catch((err) => console.error('Failed to load engine:', err));
     }
+    if (!before || before.engine !== m.engine || before.df_available !== m.df_available || before.sample_rate !== m.sample_rate) {
+        renderNoiseInfo();
+        for (const c of RANGE_CONTROLS) if (c.key === strengthKey) renderRange(c);
+    }
+    if (vstState.loaded !== Boolean(m.vst_loaded) || vstState.failed !== Boolean(m.vst_failed)) {
+        vstState = { loaded: Boolean(m.vst_loaded), failed: Boolean(m.vst_failed) };
+        renderVstStatus();
+    }
+}
 
+function renderPowerState(running, reconnecting = false) {
+    let status = 'Not connected';
+    if (powerPending) status = powerPending;
+    else if (reconnecting) status = 'Reconnecting to the audio device...';
+    else if (live) status = running ? 'Live' : 'Stopped';
+    setText(dom.engineStatus, status);
+    setText(dom.powerBtn, running ? 'Stop' : 'Start');
+    dom.powerBtn.classList.toggle('stop', running);
+    dom.stage.classList.toggle('running', running && !reconnecting);
+    dom.stage.classList.toggle('reconnecting', reconnecting);
+}
+
+function renderGateState(running, open) {
+    dom.gateLed.classList.toggle('open', running && open);
+    let text = 'Nothing is sent while stopped';
+    if (running) {
+        if (!settings.gate_enabled) text = 'Noise gate off, always sending';
+        else text = open ? 'Gate open, sending your voice' : 'Gate closed, muted';
+    }
+    setText(dom.gateText, text);
+}
+
+function renderMeterText(running, input, output, clipping) {
+    const now = performance.now();
+    if (now - meterTextAt < METER_TEXT_INTERVAL_MS) return;
+    meterTextAt = now;
+    const show = (meter, label, db, note = '') => {
+        const silent = !running || db <= -100;
+        const text = silent ? 'Silent' : `${Math.round(db)} dB`;
+        setText(label, silent ? '--' : text);
+        meter.setAttribute('aria-valuenow', String(Math.round(Math.min(0, Math.max(-60, db)))));
+        meter.setAttribute('aria-valuetext', text + note);
+    };
+    show(dom.inputMeter, dom.inputMeterVal, input);
+    show(dom.outputMeter, dom.outputMeterVal, output, clipping ? ', clipping' : '');
+}
+
+function renderReadout(m, running) {
+    const native = m.engine === 'native';
+    const mode = m.engine_mode === 'exclusive' ? 'exclusive' : 'shared';
+    setText(dom.statusEngine, native ? `Native, ${mode}` : 'Python');
+    const value = (v, text) => (running && Number.isFinite(v) ? text(v) : '--');
+    setText(dom.statusRate, value(m.sample_rate, (v) => `${Number((v / 1000).toFixed(1))} kHz`));
+    setText(dom.statusLatency, value(m.latency_ms, (v) => `${Math.round(v)} ms`));
+    setText(dom.statusCpu, value(m.cpu_load, (v) => `${Math.round(Math.min(100, Math.max(0, v)))}%`));
+    const dropouts = Math.max(0, Math.trunc(finiteOr(m.xruns, 0)));
+    dom.statusXrunsItem.hidden = dropouts === 0;
+    setText(dom.statusXruns, String(dropouts));
+    dom.bufferSizeSelect.disabled = native;
+}
+
+function announceEvents(m) {
     const notice = typeof m.engine_notice === 'string' && m.engine_notice ? m.engine_notice : null;
     if (notice !== shownNotice) {
         shownNotice = notice;
-        if (notice) showToast(`${notice.charAt(0).toUpperCase()}${notice.slice(1)}`, 'info', 6000);
+        if (notice) showToast(sentence(notice), 'info', 6000);
     }
-
-    const reconnect = m.reconnecting === true ? (typeof m.reconnect_reason === 'string' && m.reconnect_reason) || 'audio device lost' : null;
+    if (Boolean(m.save_failed) !== saveFailedShown) {
+        saveFailedShown = Boolean(m.save_failed);
+        if (saveFailedShown) showToast('Settings could not be written to disk. They will be lost on exit.', 'error', 7000);
+    }
+    const reconnect = m.reconnecting === true ? m.reconnect_reason || 'audio device lost' : null;
     if (reconnect !== shownReconnect) {
         shownReconnect = reconnect;
-        if (reconnect) showToast(`Audio interrupted, reconnecting: ${reconnect}`, 'error', 6000);
-    }
-
-    const xruns = Number.isFinite(m.xruns) ? Math.max(0, Math.trunc(m.xruns)) : 0;
-    if (xruns !== shownXruns) {
-        shownXruns = xruns;
-        dom.statusXruns.hidden = xruns === 0;
-        setText(dom.statusXruns, `${xruns} xrun${xruns === 1 ? '' : 's'}`);
-        dom.statusXruns.title = 'Audio buffer underruns and overruns since the engine started';
+        if (reconnect) showToast(`Audio interrupted: ${reconnect}. Trying to reconnect.`, 'error', 6000);
     }
 }
 
-function flashClip() {
-    dom.clipIndicator.classList.add('lit');
-    clearTimeout(clipTimer);
-    clipTimer = setTimeout(() => dom.clipIndicator.classList.remove('lit'), CLIP_HOLD_MS);
-}
-
-// --- Applying settings to the UI -----------------------------------------
-function applySettingsToUI(cfg = settings) {
-    for (const c of CHECK_CONTROLS) {
-        if (cfg[c.key] !== undefined) c.el.checked = Boolean(cfg[c.key]);
+function onConnectionState(state) {
+    const connected = state === 'connected';
+    dom.connection.className = `connection-status ${connected ? 'connected' : 'disconnected'}`;
+    if (connected) {
+        setText(dom.connection, 'Connected');
+        // Settings may have changed while the connection was down.
+        if (connectedBefore) loadAll();
+        connectedBefore = true;
+        return;
     }
-    for (const c of RANGE_CONTROLS) {
-        if (cfg[c.key] !== undefined) renderRange(c, cfg[c.key]);
-    }
-
-    dom.monitorSelect.disabled = !cfg.monitor_enabled;
-    updateNSModeButtons(cfg.ns_mode);
-    updateGateMarker(cfg);
-    syncToneSlider(cfg);
-
-    if (cfg.vst_path !== undefined) dom.vstPathInput.value = cfg.vst_path || '';
-    if (cfg.buffer_size !== undefined) dom.bufferSizeSelect.value = String(cfg.buffer_size);
-    if (cfg.audio_mode !== undefined) dom.audioModeCheckbox.checked = cfg.audio_mode === 'exclusive';
-
-    updateActivePreset();
-}
-
-function updateGateMarker(cfg) {
-    const threshold = finiteOrNull(cfg.gate_threshold_db);
-    dom.gateMarker.hidden = !cfg.gate_enabled || threshold === null;
-    if (!dom.gateMarker.hidden) dom.gateMarker.style.left = `${dbToPercent(threshold)}%`;
-}
-
-function updateNSModeButtons(mode) {
-    for (const [name, btn] of Object.entries(NS_BUTTONS)) setPressed(btn, name === mode);
-}
-
-function setNSMode(mode) {
-    updateNSModeButtons(mode);
-    sendConfigChange('ns_mode', mode);
-}
-
-// Easy-mode tone slider reflects the EQ shape; the tone steps are the same values applied on change.
-function syncToneSlider(cfg) {
-    let idx = 1;
-    if (cfg.eq_enabled) {
-        if (cfg.eq_low_gain_db > 2.0 && cfg.eq_high_gain_db < -1.0) idx = 0;
-        else if (cfg.eq_low_gain_db < 0.0 && cfg.eq_high_gain_db > 2.0) idx = 2;
-    }
-    dom.easyToneSlider.value = idx;
-    setText(dom.easyToneVal, TONE_STEPS[idx].label);
-}
-
-function applyToneStep(idx) {
-    const step = TONE_STEPS[idx];
-    if (!step) return;
-    sendBulkConfig({
-        eq_enabled: true,
-        eq_low_gain_db: step.low,
-        eq_mid_gain_db: step.mid,
-        eq_high_gain_db: step.high,
-    });
-    applySettingsToUI(settings);
+    setText(
+        dom.connection,
+        state === 'refused' ? 'HushCore was restarted. Reload this page.' : 'Not connected. Trying again...'
+    );
+    live = null;
+    visualizer.update({ running: false, gateOpen: false, input: SILENCE_DB, output: SILENCE_DB, bands: [] });
+    renderPowerState(false);
+    renderGateState(false, false);
+    setText(dom.gateText, 'No live signal');
+    dom.clipIndicator.hidden = true;
+    renderNoiseInfo();
 }
 
 // --- Presets --------------------------------------------------------------
@@ -936,58 +682,52 @@ function valuesEqual(a, b) {
     return a === b;
 }
 
-function presetMatches(values) {
-    const keys = Object.keys(values);
-    return keys.length > 0 && keys.every((k) => valuesEqual(settings[k], values[k]));
-}
-
 function findActivePreset() {
-    for (const name of Object.keys(presets.builtin)) {
-        if (presetMatches(presets.builtin[name])) return `builtin:${name}`;
-    }
-    for (const name of Object.keys(presets.user)) {
-        if (presetMatches(presets.user[name])) return `user:${name}`;
+    for (const group of ['builtin', 'user']) {
+        for (const [name, values] of Object.entries(presets[group])) {
+            const entries = Object.entries(values);
+            if (entries.length && entries.every(([k, v]) => valuesEqual(settings[k], v))) return `${group}:${name}`;
+        }
     }
     return null;
 }
 
 function updateActivePreset() {
     const active = findActivePreset();
-    document.querySelectorAll('[data-preset]').forEach((btn) => {
-        setPressed(btn, active === `builtin:${btn.dataset.preset}`);
-    });
-    dom.userPresetList.querySelectorAll('[data-user-preset]').forEach((btn) => {
-        setPressed(btn, active === `user:${btn.dataset.userPreset}`);
-    });
+    for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.setAttribute('aria-pressed', String(active === `builtin:${btn.dataset.preset}`));
+    }
+    for (const btn of dom.userPresetList.querySelectorAll('[data-user-preset]')) {
+        btn.setAttribute('aria-pressed', String(active === `user:${btn.dataset.userPreset}`));
+    }
 }
 
 async function applyPreset(name) {
+    const label = Object.hasOwn(BUILTIN_LABELS, name) ? BUILTIN_LABELS[name] : name;
     try {
+        // A slider value arriving late would overwrite the preset.
+        await finishSliderWrites();
+        const since = changeCount;
         const data = await api('/api/presets/apply', { method: 'POST', body: { name } });
-        // Drop slider values queued before the preset landed, or they would overwrite it.
-        throttles.forEach((slot) => { slot.pending = false; });
-        settings = data && data.settings ? data.settings : await api('/api/settings');
-        applySettingsToUI(settings);
-        showToast(`"${BUILTIN_LABELS[name] || name}" preset applied.`);
+        takeSettings(data.settings, since);
+        reportWarning(data.warning);
+        showToast(`${label} applied.`, 'info', 2500);
     } catch (err) {
-        console.error('Apply preset failed:', err);
-        showToast(`Could not apply preset: ${err.message}`, 'error', 5000);
+        showFailure(`Could not apply ${label}`, err);
     }
 }
 
 function renderUserPresets() {
     disarmDelete();
-    dom.userPresetList.replaceChildren();
-
     const names = Object.keys(presets.user).sort((a, b) => a.localeCompare(b));
-    if (names.length === 0) {
+    if (!names.length) {
         const empty = document.createElement('p');
         empty.className = 'presets-empty';
-        empty.textContent = 'No saved presets yet.';
-        dom.userPresetList.append(empty);
+        empty.textContent = 'None yet. Adjust the sound, then save it under a name.';
+        dom.userPresetList.replaceChildren(empty);
+        return;
     }
-
-    for (const name of names) {
+    dom.userPresetList.replaceChildren(...names.map((name) => {
         const chip = document.createElement('div');
         chip.className = 'preset-chip';
 
@@ -995,7 +735,6 @@ function renderUserPresets() {
         apply.type = 'button';
         apply.className = 'chip-apply';
         apply.textContent = name;
-        apply.title = `Apply "${name}"`;
         apply.dataset.userPreset = name;
         apply.addEventListener('click', () => applyPreset(name));
 
@@ -1004,108 +743,88 @@ function renderUserPresets() {
         remove.className = 'chip-delete';
         remove.textContent = '×';
         remove.setAttribute('aria-label', `Delete preset ${name}`);
-        remove.title = `Delete "${name}"`;
         remove.addEventListener('click', () => onDeleteClick(remove, name));
 
         chip.append(apply, remove);
-        dom.userPresetList.append(chip);
-    }
-
+        return chip;
+    }));
     updateActivePreset();
 }
 
 // Delete takes two clicks: the first arms the button, the second confirms.
 function onDeleteClick(btn, name) {
     if (armedDelete && armedDelete.btn === btn) {
-        const confirmed = armedDelete.name;
         disarmDelete();
-        deleteUserPreset(confirmed);
+        deletePreset(name);
         return;
     }
     disarmDelete();
-    armedDelete = {
-        btn,
-        name,
-        timer: setTimeout(disarmDelete, DELETE_ARM_MS),
-    };
+    armedDelete = { btn, name, timer: setTimeout(disarmDelete, DELETE_ARM_MS) };
     btn.classList.add('armed');
-    btn.textContent = 'Sure?';
-    btn.setAttribute('aria-label', `Confirm delete preset ${name}`);
+    btn.textContent = 'Delete?';
+    btn.setAttribute('aria-label', `Confirm: delete preset ${name}`);
 }
 
 function disarmDelete() {
     if (!armedDelete) return;
-    clearTimeout(armedDelete.timer);
-    const { btn, name } = armedDelete;
+    const { btn, name, timer } = armedDelete;
+    armedDelete = null;
+    clearTimeout(timer);
     btn.classList.remove('armed');
     btn.textContent = '×';
     btn.setAttribute('aria-label', `Delete preset ${name}`);
-    armedDelete = null;
 }
 
-async function deleteUserPreset(name) {
+async function deletePreset(name) {
     try {
         await api(`/api/presets/${encodeURIComponent(name)}`, { method: 'DELETE' });
-        showToast(`Preset "${name}" deleted.`);
-        await fetchPresets();
+        await loadPresets();
+        showToast(`Preset “${name}” deleted.`);
     } catch (err) {
-        console.error('Delete preset failed:', err);
-        showToast(`Could not delete preset: ${err.message}`, 'error', 5000);
+        showFailure('Could not delete the preset', err);
     }
 }
 
 async function saveCurrentAsPreset(event) {
     event.preventDefault();
     const name = dom.savePresetInput.value.trim();
-    if (name.length < 1 || name.length > 32) {
-        showToast('Preset names must be 1 to 32 characters.', 'error');
-        dom.savePresetInput.focus();
-        return;
-    }
-
-    dom.savePresetBtn.disabled = true;
+    if (dom.savePresetBtn.getAttribute('aria-disabled')) return;
+    setBusy(dom.savePresetBtn, true);
     try {
+        // The backend saves its own settings, so it needs the last slider values first.
+        await finishSliderWrites();
         await api('/api/presets', { method: 'POST', body: { name } });
         dom.savePresetInput.value = '';
-        showToast(`Preset "${name}" saved.`);
-        await fetchPresets();
+        await loadPresets();
+        showToast(`Preset “${name}” saved.`, 'success');
     } catch (err) {
-        console.error('Save preset failed:', err);
-        showToast(`Could not save preset: ${err.message}`, 'error', 5000);
+        showFailure('Could not save the preset', err);
     } finally {
-        dom.savePresetBtn.disabled = false;
+        setBusy(dom.savePresetBtn, false);
     }
 }
 
-// --- Engine, devices, VST actions -----------------------------------------
-const ENGINE_LABELS = { auto: 'Auto', native: 'Native', python: 'Python' };
-
-function engineModeButtons() {
-    return dom.engineModeGroup.querySelectorAll('[data-engine]');
-}
+// --- Engine and VST3 ------------------------------------------------------
+const engineModeButtons = () => dom.engineModeGroup.querySelectorAll('[data-engine]');
 
 function renderEngineMode() {
     if (!engineState) return;
-    const nativeAvailable = Array.isArray(engineState.available) && engineState.available.includes('native');
+    const nativeInstalled = engineState.available.includes('native');
     for (const btn of engineModeButtons()) {
         const mode = btn.dataset.engine;
-        const unavailable = mode === 'native' && !nativeAvailable;
-        setPressed(btn, mode === engineState.mode);
-        btn.disabled = engineBusy || unavailable;
-        btn.title = unavailable ? 'The native engine binary was not found' : '';
+        btn.setAttribute('aria-pressed', String(mode === engineState.mode));
+        btn.disabled = mode === 'native' && !nativeInstalled;
+        setBusy(btn, engineBusy);
     }
     let note = '';
-    if (!nativeAvailable) {
-        note = 'Native engine not installed: the Python engine is used.';
+    if (!nativeInstalled) {
+        note = 'The native engine is not installed, so the Python engine is used.';
     } else if (engineState.active === 'python' && engineState.mode !== 'python') {
-        note = 'Python is running: VST3 hosting or a native fallback.';
+        if (settings.vst_enabled) note = 'The Python engine is running because a VST3 plugin is on.';
+        else if (settings.ns_mode === 'high' && engineState.mode === 'auto') note = 'The Python engine is running because HQ AI is on.';
+        else note = 'The native engine could not start, so the Python engine is running.';
     }
     setText(dom.engineModeNote, note);
-}
-
-async function fetchEngine() {
-    engineState = await api('/api/engine');
-    renderEngineMode();
 }
 
 async function setEngineMode(mode) {
@@ -1114,160 +833,210 @@ async function setEngineMode(mode) {
     renderEngineMode();
     try {
         engineState = await api('/api/engine', { method: 'POST', body: { engine: mode } });
-        showToast(`Audio engine set to ${ENGINE_LABELS[mode]}. ${ENGINE_LABELS[engineState.active]} is active.`);
+        reportWarning(engineState.warning);
+        showToast(`Audio engine set to ${ENGINE_LABELS[mode]}. ${ENGINE_LABELS[engineState.active]} is in use.`);
     } catch (err) {
-        console.error('Engine change failed:', err);
-        showToast(`Could not change the audio engine: ${err.message}`, 'error', 5000);
+        showFailure('Could not change the audio engine', err);
     } finally {
         engineBusy = false;
         renderEngineMode();
+        renderNoiseInfo();
     }
 }
 
 async function togglePower() {
     if (powerBusy) return;
-    const starting = !engineRunning;
     powerBusy = true;
-    dom.powerBtn.disabled = true;
+    setBusy(dom.powerBtn, true);
+    const starting = !(live && live.is_running);
+    powerPending = starting ? 'Starting...' : null;
+    if (starting) setText(dom.engineStatus, powerPending);
     try {
         await api(starting ? '/api/start' : '/api/stop', { method: 'POST' });
-        fetchSettings().catch((err) => console.error('Settings refresh failed:', err));
+        powerPending = null;
+        if (live) onMetrics({ ...live, is_running: starting, reconnecting: false, clipping: false });
     } catch (err) {
-        console.error('Engine toggle failed:', err);
-        showToast(
-            starting ? 'Could not start the audio engine. Check your audio devices.' : 'Could not stop the audio engine.',
-            'error',
-            5000
-        );
+        powerPending = null;
+        renderPowerState(Boolean(live && live.is_running), Boolean(live && live.reconnecting));
+        const hint = err.status === 500 ? ' Check the selected devices.' : '';
+        showFailure(starting ? hint ? `Could not start.${hint}` : 'Could not start' : 'Could not stop', err);
     } finally {
         powerBusy = false;
-        dom.powerBtn.disabled = false;
+        setBusy(dom.powerBtn, false);
     }
 }
 
-async function refreshDevices() {
-    dom.refreshDevicesBtn.classList.add('spinning');
-    try {
-        await fetchDevices();
-        await fetchVirtualDevice();
-    } catch (err) {
-        console.error('Device refresh failed:', err);
-        showToast('Could not refresh audio devices.', 'error');
-    } finally {
-        setTimeout(() => dom.refreshDevicesBtn.classList.remove('spinning'), 450);
-    }
+function renderVstStatus() {
+    const { loaded, failed } = vstState;
+    let text = 'Plugins run in the Python engine; HushCore switches to it while one is on.';
+    if (settings.vst_enabled && loaded) text = 'Plugin loaded.';
+    else if (settings.vst_enabled && failed) text = 'The plugin could not be loaded. Check the path; HushCore needs a 64-bit .vst3 file.';
+    else if (settings.vst_enabled && !settings.vst_path) text = 'Enter the path of a .vst3 file and press Load.';
+    else if (settings.vst_path) text = 'Turn on VST3 plugin to load this file.';
+    setText(dom.vstStatus, text);
+    dom.vstEditorBtn.disabled = !(settings.vst_enabled && loaded);
 }
 
-async function loadVst() {
-    const path = dom.vstPathInput.value.trim();
-    if (!path) {
-        showToast('Enter the path to a .vst3 file first.', 'error');
+// REST rather than the socket: its reply says whether the plugin loaded.
+async function changeVst(key, value) {
+    if (vstBusy) {
+        renderSettings(); // the switch has already flipped on screen
         return;
     }
-    sendConfigChange('vst_path', path);
-    showToast('Loading VST3 plugin...', 'info', 2000);
-
-    // The backend loads the plugin off the request path and returns no acknowledgement,
-    // so the result is read back from settings after a short wait.
-    await delay(1500);
+    vstBusy = true;
+    setBusy(dom.vstLoadBtn, true);
+    setBusy(vstCheckbox, true);
     try {
-        await fetchSettings();
+        const data = await api('/api/settings', { method: 'POST', body: { key, value } });
+        settings = { ...settings, vst_enabled: data.settings.vst_enabled, vst_path: data.settings.vst_path };
+        reportWarning(data.warning);
+        vstState = { loaded: data.vst.loaded, failed: data.vst.failed };
+        await loadEngine();
     } catch (err) {
-        console.error('Settings refresh failed:', err);
+        showFailure('Could not change the plugin', err);
+    } finally {
+        vstBusy = false;
+        setBusy(dom.vstLoadBtn, false);
+        setBusy(vstCheckbox, false);
+        renderSettings();
     }
-    if (settings.vst_enabled && settings.vst_path && !isVstFailed) {
-        showToast('VST3 plugin loaded.', 'success');
-    } else {
-        showToast('VST3 plugin failed to load. Check the file path.', 'error', 5000);
-    }
+}
+
+function loadVst() {
+    const path = dom.vstPathInput.value.trim();
+    if (path) changeVst('vst_path', path);
+    else showToast('Enter the path of a .vst3 file first.', 'error');
 }
 
 async function openVstEditor() {
     try {
         await api('/api/vst/show-editor', { method: 'POST' });
     } catch (err) {
-        console.error('Failed to show VST editor:', err);
-        showToast('Could not open the plugin editor.', 'error');
+        showFailure('Could not open the plugin editor', err);
     }
 }
 
-// --- Event wiring ---------------------------------------------------------
-function setViewMode(mode) {
-    dom.appWrapper.classList.toggle('mode-simple', mode === 'simple');
-    dom.appWrapper.classList.toggle('mode-adv', mode === 'adv');
-    setPressed(dom.viewModeSimple, mode === 'simple');
-    setPressed(dom.viewModeAdv, mode === 'adv');
+// --- Theme, view, tabs ----------------------------------------------------
+const theme = window.HushCoreTheme;
+
+function applyTheme(name) {
+    // Without this every control would fade between the two themes at its own pace.
+    const root = document.documentElement;
+    root.classList.add('switching-theme');
+    theme.apply(name);
+    visualizer.refreshColours(); // reads computed styles, which settles the new colours
+    root.classList.remove('switching-theme');
+    document.querySelector('meta[name="theme-color"]').content =
+        getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
 }
 
-function setupEventListeners() {
-    dom.viewModeSimple.addEventListener('click', () => setViewMode('simple'));
-    dom.viewModeAdv.addEventListener('click', () => setViewMode('adv'));
-
-    const fxButtons = Array.from(dom.fxTabs.querySelectorAll('.tab-btn'));
-    fxButtons.forEach((btn) => {
-        btn.addEventListener('click', () => {
-            fxButtons.forEach((b) => setPressed(b, b === btn));
-            document.querySelectorAll('.tab-panel').forEach((p) => {
-                p.classList.toggle('active', p.id === btn.dataset.target);
-            });
-        });
+function setupThemes() {
+    const selected = () => dom.themeMenu.querySelector('input:checked').value;
+    dom.themeMenu.querySelector(`input[value="${theme.choice()}"]`).checked = true;
+    applyTheme(theme.choice());
+    dom.themeMenu.addEventListener('change', () => {
+        theme.save(selected());
+        applyTheme(selected());
     });
-
-    dom.powerBtn.addEventListener('click', togglePower);
-    engineModeButtons().forEach((btn) => btn.addEventListener('click', () => setEngineMode(btn.dataset.engine)));
-    dom.refreshDevicesBtn.addEventListener('click', refreshDevices);
-    dom.virtualDeviceCopy.addEventListener('click', copyInstallCommand);
-
-    dom.inputSelect.addEventListener('change', (e) => sendConfigChange('input_device', e.target.value));
-    dom.outputSelect.addEventListener('change', (e) => {
-        sendConfigChange('output_device', e.target.value);
-        updateRoutingWarning();
+    dom.themeMenu.addEventListener('toggle', (event) => {
+        if (event.newState !== 'open') return;
+        const button = dom.themeBtn.getBoundingClientRect();
+        dom.themeMenu.style.top = `${button.bottom + 8}px`;
+        dom.themeMenu.style.right = `${Math.max(12, document.documentElement.clientWidth - button.right)}px`;
+        dom.themeMenu.querySelector('input:checked').focus();
     });
-    dom.monitorSelect.addEventListener('change', (e) => sendConfigChange('monitor_device', e.target.value));
-    dom.bufferSizeSelect.addEventListener('change', (e) => {
-        sendConfigChange('buffer_size', e.target.value);
-        showToast('Buffer size takes effect after the engine restarts (STOP, then START).', 'info', 5000);
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+        if (selected() === 'system') applyTheme('system');
     });
-    dom.audioModeCheckbox.addEventListener('change', () => {
-        sendConfigChange('audio_mode', dom.audioModeCheckbox.checked ? 'exclusive' : 'shared');
+}
+
+function setView(view) {
+    dom.app.classList.toggle('mode-simple', view === 'simple');
+    dom.app.classList.toggle('mode-adv', view === 'adv');
+    setPressed(VIEW_BUTTONS, view);
+    remember('view', view);
+}
+
+function setVizMode(mode) {
+    visualizer.setMode(mode);
+    setPressed(VIZ_BUTTONS, mode);
+    remember('display', mode);
+}
+
+function setupEffectTabs() {
+    const tabs = [...dom.fxTabs.querySelectorAll('[role="tab"]')];
+    const select = (tab) => {
+        for (const t of tabs) {
+            const on = t === tab;
+            t.setAttribute('aria-selected', String(on));
+            t.tabIndex = on ? 0 : -1;
+            $(t.getAttribute('aria-controls')).hidden = !on;
+        }
+    };
+    dom.fxTabs.addEventListener('click', (event) => {
+        const tab = event.target.closest('[role="tab"]');
+        if (tab) select(tab);
     });
-
-    for (const c of CHECK_CONTROLS) {
-        c.el.addEventListener('change', () => {
-            sendConfigChange(c.key, c.el.checked);
-            if (c.onChange) c.onChange();
-        });
-    }
-
-    document.querySelectorAll('[data-preset]').forEach((btn) => {
-        btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    dom.fxTabs.addEventListener('keydown', (event) => {
+        const at = tabs.indexOf(document.activeElement);
+        const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (at < 0 || to === undefined) return;
+        event.preventDefault();
+        const tab = tabs[(to + tabs.length) % tabs.length];
+        select(tab);
+        tab.focus();
     });
-    dom.savePresetForm.addEventListener('submit', saveCurrentAsPreset);
-    dom.easyToneSlider.addEventListener('input', (e) => applyToneStep(Number(e.target.value)));
-
-    for (const c of RANGE_CONTROLS) bindRange(c);
-
-    dom.nsModeOff.addEventListener('click', () => setNSMode('off'));
-    dom.nsModeEco.addEventListener('click', () => setNSMode('eco'));
-    dom.nsModeHigh.addEventListener('click', () => setNSMode('high'));
-
-    dom.vstLoadBtn.addEventListener('click', loadVst);
-    dom.vstPathInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') loadVst();
-    });
-    dom.vstEditorBtn.addEventListener('click', openVstEditor);
-
-    dom.vizTabSpec.addEventListener('click', () => setVizMode('spec'));
-    dom.vizTabPulse.addEventListener('click', () => setVizMode('pulse'));
-    dom.vizTabCascade.addEventListener('click', () => setVizMode('cascade'));
 }
 
 // --- Start ----------------------------------------------------------------
-function init() {
-    setupEventListeners();
-    connectWebSocket();
-    startVisualizer();
-    loadAll();
+function setupControls() {
+    for (const [name, btn] of Object.entries(VIEW_BUTTONS)) btn.addEventListener('click', () => setView(name));
+    for (const [name, btn] of Object.entries(VIZ_BUTTONS)) btn.addEventListener('click', () => setVizMode(name));
+    for (const [name, btn] of Object.entries(NS_BUTTONS)) btn.addEventListener('click', () => setNSMode(name));
+    for (const btn of engineModeButtons()) btn.addEventListener('click', () => setEngineMode(btn.dataset.engine));
+
+    dom.powerBtn.addEventListener('click', togglePower);
+    dom.refreshDevicesBtn.addEventListener('click', refreshDevices);
+    dom.copyCommandBtn.addEventListener('click', copyInstallCommand);
+
+    dom.inputSelect.addEventListener('change', () => changeSetting('input_device', dom.inputSelect.value));
+    dom.outputSelect.addEventListener('change', () => {
+        changeSetting('output_device', dom.outputSelect.value);
+        renderRouting();
+    });
+    dom.monitorSelect.addEventListener('change', () => changeSetting('monitor_device', dom.monitorSelect.value));
+    dom.audioModeCheckbox.addEventListener('change', () => {
+        changeSetting('audio_mode', dom.audioModeCheckbox.checked ? 'exclusive' : 'shared');
+    });
+    dom.bufferSizeSelect.addEventListener('change', () => {
+        changeSetting('buffer_size', dom.bufferSizeSelect.value);
+        if (live && live.is_running) showToast('The new buffer size is used after Stop and Start.', 'info', 5000);
+    });
+
+    for (const c of CHECK_CONTROLS) c.el.addEventListener('change', () => changeSetting(c.key, c.el.checked));
+    for (const c of RANGE_CONTROLS) bindRange(c);
+    dom.easyToneSlider.addEventListener('input', () => applyToneStep(Number(dom.easyToneSlider.value)));
+
+    for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    }
+    dom.savePresetForm.addEventListener('submit', saveCurrentAsPreset);
+
+    vstCheckbox.addEventListener('change', () => changeVst('vst_enabled', vstCheckbox.checked));
+    dom.vstLoadBtn.addEventListener('click', loadVst);
+    dom.vstPathInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') loadVst();
+    });
+    dom.vstEditorBtn.addEventListener('click', openVstEditor);
 }
 
-init();
+setupThemes();
+setupEffectTabs();
+setupControls();
+setView(recall('view', VIEW_BUTTONS) || 'simple');
+setVizMode(recall('display', VIZ_BUTTONS) || 'spec');
+loadAll().then(() => {
+    dom.vstPathInput.value = settings.vst_path || '';
+    renderVstStatus();
+});
+connect({ onMetrics, onState: onConnectionState });
