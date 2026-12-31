@@ -122,16 +122,16 @@ virtual-microphone files, then creates a **draft** GitHub release with them. The
 version in `engine/Cargo.toml`. Starting the workflow by hand (`workflow_dispatch`) runs the same builds
 and keeps the files as the `release-dry-run` artifact without publishing anything.
 
-Assets, for a tag such as `v0.0.99`:
+Assets, for a tag such as `v0.1.0`:
 
 | Asset | Contents |
 | --- | --- |
-| `hushcore-engine-v0.0.99-windows-x64.zip` | `hushcore-engine.exe` |
-| `hushcore-engine-v0.0.99-macos-universal.zip` | `hushcore-engine` (arm64 and x86_64) |
-| `hushcore-engine-v0.0.99-linux-x64.zip` | `hushcore-engine` |
-| `hushcore-driver-v0.0.99-windows-testsigned.zip` | `scripts\windows\install-driver.ps1`, `uninstall-driver.ps1`, `dist\driver\windows\` (x64 and ARM64) |
-| `hushcore-plugin-v0.0.99-macos-adhoc.zip` | `scripts/macos/install-plugin.sh`, `uninstall-plugin.sh`, `dist/driver/macos/` |
-| `hushcore-virtual-mic-v0.0.99-linux.zip` | `driver/linux/`, `scripts/linux/` |
+| `hushcore-engine-v0.1.0-windows-x64.zip` | `hushcore-engine.exe`, licences |
+| `hushcore-engine-v0.1.0-macos-universal.zip` | `hushcore-engine` (arm64 and x86_64), licences |
+| `hushcore-engine-v0.1.0-linux-x64.zip` | `hushcore-engine`, licences |
+| `hushcore-driver-v0.1.0-windows-testsigned.zip` | `scripts\windows\install-driver.ps1`, `uninstall-driver.ps1`, `dist\driver\windows\` (x64 and ARM64) |
+| `hushcore-plugin-v0.1.0-macos-adhoc.zip` | `scripts/macos/install-plugin.sh`, `uninstall-plugin.sh`, `dist/driver/macos/` |
+| `hushcore-virtual-mic-v0.1.0-linux.zip` | `driver/linux/`, `scripts/linux/` |
 | `SHA256SUMS` | SHA-256 of every archive |
 
 The virtual-device archives keep the repository layout, because the scripts find their files two

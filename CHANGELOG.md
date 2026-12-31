@@ -5,6 +5,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
 ### Added
 
 - **Redesigned dashboard** with five themes (Midnight, Console, Velvet, Daylight, High contrast) or the
@@ -15,8 +17,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 - **HQ AI is part of the native engine.** The DeepFilterNet 3 network now runs inside the Rust engine, with the same
   quality as the original in about a tenth of the time. PyTorch and DeepFilterNet are no longer installed, any
   supported Python version works, and HQ AI no longer needs the Python engine. With a VST3 plug-in on, the Python
-  engine borrows it from the native one. The launchers build a new engine when
-  the existing one has no HQ AI yet. To get the disk space of PyTorch back, delete the `venv` folder; the next start creates it again.
+  engine borrows it from the native one. The launchers build a new engine when the existing one has no HQ AI yet.
+  To get the disk space of PyTorch back, delete the `venv` folder; the next start creates it again.
 - VST3 plug-ins that only take stereo work, and on Windows the path may be a bundle folder.
 - CI compares HQ AI with a recording made by the original network, on every platform.
 - CI audits npm, cargo and pip dependencies, tests the drivers' loopback rings, and runs the backend tests
