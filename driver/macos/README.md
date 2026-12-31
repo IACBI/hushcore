@@ -31,9 +31,9 @@ Latency is 0 on both devices and both streams.
 
 **Format.** 32-bit float, interleaved, packed stereo. Nominal rates 44100 and 48000 Hz,
 48000 by default. Virtual and physical stream formats are identical. A rate change on either
-device goes through `RequestDeviceConfigurationChange`; the driver applies it in
-`PerformDeviceConfigurationChange` to both devices and both streams at once, then notifies
-the host. The loopback therefore never resamples.
+device goes through `RequestDeviceConfigurationChange` for both devices, so the host restarts IO
+on both; the first `PerformDeviceConfigurationChange` applies it to both devices and both streams
+at once and notifies the host, and the second does nothing. The loopback therefore never resamples.
 
 **Clock.** One host clock for the whole plug-in. The anchor is taken at the first `StartIO` of
 either device and reset when both have stopped. `GetZeroTimeStamp` returns the most recent
@@ -48,8 +48,11 @@ with release order, and the IO thread reads the index with acquire order and nev
 The sink's `WriteMix` stores its buffer at `mOutputTime` and publishes the end of the written
 range with release order. The microphone's `ReadInput` reads at `mInputTime` with acquire order.
 Frames at or after the published end, or more than one ring length behind it, come back as
-silence. The ring is cleared when the first device starts. The IO path does not allocate, lock
-or log.
+silence. So do frames the sink skipped, and frames that the writer may have overwritten while the
+microphone was reading them. The ring starts over when the first device starts, when both have
+stopped, and on a rate change. The IO path does not allocate, lock or log. The ring is in
+`src/Ring.h`, which does not need Core Audio; `make -C driver/macos ring-test` tests it on macOS or
+Linux.
 
 **Latency.** The microphone's input sample time lags the sink's output sample time by about two
 IO buffers (the sink writes ahead, the microphone reads what has been written). This is a design estimate, not a measurement: about
@@ -109,14 +112,15 @@ it and run the same commands from the extracted folder.
 ```sh
 ./driver/macos/build/loopback_test --list              # print both devices, rates and latencies
 ./driver/macos/build/loopback_test                     # full check
-./driver/macos/build/loopback_test --delivery-only     # both IO procs ran and mic delivered buffers
+./driver/macos/build/loopback_test --delivery-only     # both IO procs ran and mic delivered frames
 ```
 
 Recording from a microphone device can be blocked by the TCC microphone permission. A process
-that has no permission receives silence, and the full check reports "recorded silence". In that
-case use `--delivery-only` to confirm the driver path, and grant the permission to the terminal
-or CI agent for the full signal check. In CI the full check runs first; if it fails, the job emits a
-warning and runs `--delivery-only`.
+that has no permission receives silence, and the full check reports "recorded silence" and exits 3.
+In that case use `--delivery-only` to confirm the driver path, and grant the permission to the
+terminal or CI agent for the full signal check. In CI the full check runs first. Only exit status 3
+makes the job emit a warning and run `--delivery-only`; any other failure fails the job. A broken
+loopback that delivers pure silence also exits 3, so read that warning as "not verified".
 
 ## Developer ID signing and notarization
 

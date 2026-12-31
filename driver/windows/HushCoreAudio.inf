@@ -13,12 +13,13 @@ CatalogFile=HushCoreAudio.cat
 PnpLockdown=1
 
 [Manufacturer]
-%MfgName%=HushCore,NTamd64,NTarm64
+; ExAllocatePool2 and pnputil /remove-device need Windows 10 2004 (build 19041).
+%MfgName%=HushCore,NTamd64.10.0...19041,NTarm64.10.0...19041
 
-[HushCore.NTamd64]
+[HushCore.NTamd64.10.0...19041]
 %DeviceDesc%=HushCore_Install,ROOT\HushCoreVirtualAudio
 
-[HushCore.NTarm64]
+[HushCore.NTarm64.10.0...19041]
 %DeviceDesc%=HushCore_Install,ROOT\HushCoreVirtualAudio
 
 [HushCore_Install.NT]

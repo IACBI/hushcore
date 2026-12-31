@@ -23,9 +23,8 @@
 #include <string.h>
 #include <sys/types.h>
 
-#define HC_RING_FRAMES 16384u
-#define HC_RING_MASK (HC_RING_FRAMES - 1u)
-#define HC_CHANNELS 2u
+#include "Ring.h"
+
 #define HC_RATE_44100 44100u
 #define HC_RATE_48000 48000u
 #define HC_IO_BUFFER_FRAMES 512u
@@ -67,51 +66,6 @@ static bool IsStreamObject(AudioObjectID obj)
 static bool IsSupportedRate(UInt64 rate)
 {
     return rate == HC_RATE_44100 || rate == HC_RATE_48000;
-}
-
-/*
- * Loopback ring. Frame f lives in slot f & HC_RING_MASK. The sink publishes gWrittenEnd
- * (one past the newest frame it wrote) with release order after the samples; the
- * microphone loads it with acquire order. Frames at or beyond gWrittenEnd, or more than
- * one ring length behind it, are silence. The sink writes every cycle, so the only
- * remaining race is a microphone read that overlaps the sink overwriting the oldest
- * slots of the ring; that costs at most a click on frames a full ring behind the head.
- */
-static float gRing[HC_RING_FRAMES * HC_CHANNELS];
-static _Atomic int64_t gWrittenEnd = 0;
-
-static void RingWrite(int64_t start, const float *src, uint32_t frames)
-{
-    if (start < 0 || frames == 0) {
-        return;
-    }
-    for (uint32_t i = 0; i < frames; i++) {
-        uint32_t slot = (uint32_t)((uint64_t)(start + (int64_t)i) & HC_RING_MASK);
-        gRing[slot * HC_CHANNELS] = src[i * HC_CHANNELS];
-        gRing[slot * HC_CHANNELS + 1u] = src[i * HC_CHANNELS + 1u];
-    }
-    int64_t end = start + (int64_t)frames;
-    if (end > atomic_load_explicit(&gWrittenEnd, memory_order_relaxed)) {
-        atomic_store_explicit(&gWrittenEnd, end, memory_order_release);
-    }
-}
-
-static void RingRead(int64_t start, float *dst, uint32_t frames)
-{
-    int64_t end = atomic_load_explicit(&gWrittenEnd, memory_order_acquire);
-    int64_t oldest = end - (int64_t)HC_RING_FRAMES;
-    for (uint32_t i = 0; i < frames; i++) {
-        int64_t f = start + (int64_t)i;
-        float *out = &dst[i * HC_CHANNELS];
-        if (f < 0 || f >= end || f < oldest) {
-            out[0] = 0.0f;
-            out[1] = 0.0f;
-        } else {
-            uint32_t slot = (uint32_t)((uint64_t)f & HC_RING_MASK);
-            out[0] = gRing[slot * HC_CHANNELS];
-            out[1] = gRing[slot * HC_CHANNELS + 1u];
-        }
-    }
 }
 
 /*
@@ -606,7 +560,8 @@ static void NotifyChanged(AudioServerPlugInHostRef host, AudioObjectID obj, Audi
 
 /*
  * The host calls this after RequestDeviceConfigurationChange, with the requested rate as
- * the action. Both devices move together, so the loopback never resamples.
+ * the action. Both devices move together, so the loopback never resamples. The change is
+ * requested once per device; the first call applies it to both and the second finds it done.
  */
 static OSStatus DriverPerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver,
                                                        AudioObjectID inDeviceObjectID,
@@ -623,13 +578,16 @@ static OSStatus DriverPerformDeviceConfigurationChange(AudioServerPlugInDriverRe
 
     pthread_mutex_lock(&gLock);
     AudioServerPlugInHostRef host = gHost;
-    gRate = (UInt32)inChangeAction;
-    /* A rate change while running restarts the sample timeline, so the ring restarts too. */
-    atomic_store_explicit(&gWrittenEnd, 0, memory_order_release);
-    ClockRestartLocked();
+    const bool changed = gRate != (UInt32)inChangeAction;
+    if (changed) {
+        gRate = (UInt32)inChangeAction;
+        /* A rate change while running restarts the sample timeline, so the ring restarts too. */
+        RingReset();
+        ClockRestartLocked();
+    }
     pthread_mutex_unlock(&gLock);
 
-    if (host != NULL) {
+    if (changed && host != NULL) {
         NotifyChanged(host, kHCObjSinkDevice, kAudioDevicePropertyNominalSampleRate);
         NotifyChanged(host, kHCObjMicDevice, kAudioDevicePropertyNominalSampleRate);
         NotifyChanged(host, kHCObjSinkStream, kAudioStreamPropertyVirtualFormat);
@@ -766,8 +724,14 @@ static OSStatus DriverSetPropertyData(AudioServerPlugInDriverRef inDriver, Audio
     if (rate == current) {
         return kAudioHardwareNoError;
     }
-    /* The host calls PerformDeviceConfigurationChange once the change is accepted. */
-    return host->RequestDeviceConfigurationChange(host, inObjectID, rate, NULL);
+    /* The host stops IO on the named device, then calls PerformDeviceConfigurationChange. The
+       rate is shared, so the other device must be stopped and restarted as well. */
+    OSStatus err = host->RequestDeviceConfigurationChange(host, inObjectID, rate, NULL);
+    if (err == kAudioHardwareNoError) {
+        AudioObjectID other = inObjectID == kHCObjSinkDevice ? kHCObjMicDevice : kHCObjSinkDevice;
+        err = host->RequestDeviceConfigurationChange(host, other, rate, NULL);
+    }
+    return err;
 }
 
 /* ---- IO control and clock --------------------------------------------- */
@@ -781,8 +745,7 @@ static OSStatus DriverStartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID
     }
     pthread_mutex_lock(&gLock);
     if (gRunningDevices == 0) {
-        memset(gRing, 0, sizeof(gRing));
-        atomic_store_explicit(&gWrittenEnd, 0, memory_order_release);
+        RingReset();
         ClockRestartLocked();
     }
     if (gDeviceClients[HC_DEV_INDEX(inDeviceObjectID)]++ == 0) {
@@ -805,7 +768,7 @@ static OSStatus DriverStopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID 
         gRunningDevices--;
     }
     if (gRunningDevices == 0) {
-        atomic_store_explicit(&gWrittenEnd, 0, memory_order_release);
+        RingReset();
     }
     pthread_mutex_unlock(&gLock);
     return kAudioHardwareNoError;

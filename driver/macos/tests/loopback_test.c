@@ -5,11 +5,12 @@
  *   loopback_test                    play a 440 Hz tone at -12 dBFS into HushCore Sink,
  *                                    record HushCore Microphone for 2.5 s, verify the tone
  *   loopback_test --delivery-only    as above, but only require that both IO procs ran and
- *                                    the microphone delivered buffers (no signal check).
+ *                                    the microphone delivered audio frames (no signal check).
  *                                    Use when the runner's microphone permission can
  *                                    silence the recording.
  *
- * Exit status is 0 on success and 1 on any failure.
+ * Exit status is 0 on success, 2 for bad arguments, 3 when frames arrived but every one was
+ * silent (what macOS delivers without microphone permission), and 1 on any other failure.
  */
 
 #include <CoreAudio/CoreAudio.h>
@@ -35,6 +36,7 @@
 #define LEVEL_TOLERANCE_DB 2.0
 #define STABLE_SKIP_FRAMES 4800u /* skip 0.1 s after the click before measuring */
 #define MIN_MEASURE_FRAMES 48000u
+#define EXIT_SILENT 3
 
 static struct {
     double sinkBase;
@@ -245,8 +247,13 @@ static int Analyze(void)
     printf("callbacks: sink=%llu mic=%llu micGaps=%llu frames=%u\n",
            (unsigned long long)g.sinkCallbacks, (unsigned long long)g.micCallbacks,
            (unsigned long long)g.micGaps, (unsigned)g.captured);
+    if (g.captured == 0) {
+        Fail("microphone IO proc ran but delivered no audio frames");
+        return 1;
+    }
     if (gDeliveryOnly) {
-        printf("PASS (delivery only): both devices ran and the microphone delivered buffers\n");
+        printf("PASS (delivery only): both devices ran and the microphone delivered %u frames\n",
+               (unsigned)g.captured);
         return 0;
     }
 
@@ -256,7 +263,7 @@ static int Analyze(void)
     }
     if (firstSignal >= g.captured) {
         Fail("microphone recorded silence (check microphone permission for this tool)");
-        return 1;
+        return EXIT_SILENT;
     }
 
     uint32_t clickIndex = 0;

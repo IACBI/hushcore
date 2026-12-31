@@ -43,6 +43,8 @@ Install, uninstall and build scripts are in `scripts/windows/`.
 - **Format.** Pins and `DataRangeIntersection` accept only 48 kHz, 2 channels, 32-bit IEEE float,
   `WAVEFORMATEXTENSIBLE`, `KSAUDIO_SPEAKER_STEREO`. `NewStream` rejects any other format. There is
   no conversion in the driver.
+- **Minimum Windows.** The INF targets Windows 10 2004 (build 19041) and later: `ExAllocatePool2` and
+  `pnputil /remove-device` do not exist before it.
 - **Loopback ring.** 16384 frames (8 bytes each, 128 KiB), allocated with `ExAllocatePool2`
   (`POOL_FLAG_NON_PAGED`, tag `eroH`) and guarded by a `KSPIN_LOCK`. 16384 frames is 341 ms, which
   covers the 200 ms requirement. Policy:
@@ -51,14 +53,19 @@ Install, uninstall and build scripts are in `scripts/windows/`.
   - The reader (capture) never passes the writer. Missing data is replaced with silence and a
     partial read is counted as an underrun.
   - Capture start positions the reader 20 ms behind the writer (or two notification periods,
-    whichever is larger).
+    whichever is larger). After the ring runs empty, capture stays silent until that lag is rebuilt,
+    so the start order of the two streams does not matter.
   - Render stop or pause drains the ring, so capture hears silence when no render stream runs.
+    Audio from before a drain is never replayed.
+  - `tests/ring_test.cpp` checks this policy in user mode, with stub headers from `tests/host/`. The
+    compile command is at the top of the file.
 - **Timing.** Position is `base + elapsed_QPC * 48000 / QPC_frequency`, computed with
   integer arithmetic only. It is recorded from `KSSTATE_RUN`; PAUSE preserves the accumulated base.
   A 1 ms high-resolution timer (`ExAllocateTimer` with `EX_TIMER_HIGH_RESOLUTION`) copies the frames
   that have elapsed since the last tick. `GetPosition` also advances the stream, so polling readers
-  see current data. It reports `PlayOffset` and `WriteOffset` as byte offsets inside the cyclic
-  buffer (wrapped by its size). The timer is allocated on RUN and deleted, waiting for callbacks, on
+  see current data. It reports the frames already copied, as `PlayOffset` and `WriteOffset` byte
+  offsets inside the cyclic buffer (wrapped by its size). A buffer with notifications is rounded
+  down to a whole number of periods. The timer is allocated on RUN and deleted, waiting for callbacks, on
   PAUSE, STOP and buffer free.
 - **Limits.** One render stream and one capture stream at a time (`MaxGlobal`/`MaxFilter` pin
   instance counts = 1). The ring has a single reader position, so a second capture reader would
@@ -109,14 +116,19 @@ Project settings that matter for packaging:
 Only run these yourself, from an elevated shell. The scripts never change boot settings.
 
 1. `bcdedit /set testsigning on`, then reboot.
-2. Build (above), then from an elevated PowerShell:
+2. For a package from CI or a release archive, trust its test certificate first, or Windows rejects the
+   catalog. Do this on a test machine only, and delete the certificate from both stores afterwards:
+   `Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation Cert:\LocalMachine\Root`,
+   and the same with `Cert:\LocalMachine\TrustedPublisher`. The file holds no private key; the key stays in
+   the certificate store of the CI runner, which is discarded.
+3. Build (above) if you have no package, then from an elevated PowerShell:
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned`
    The installer checks the package first (see "Package integrity" below), warns if test signing is
    off, and prints the command above. Exit codes are listed in the script header.
-3. Verify (see below).
-4. Uninstall: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1`
+4. Verify (see below).
+5. Uninstall: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1`
    from an elevated shell. It is idempotent.
-5. Optional, to restore: `bcdedit /set testsigning off`, then reboot.
+6. Optional, to restore: `bcdedit /set testsigning off`, then reboot.
 
 Packages from `build-driver.ps1` and from the release archive are test-signed, so `-AllowTestSigned` is
 required until attestation signing is done (see [docs/SIGNING.md](../../docs/SIGNING.md)).
@@ -135,17 +147,17 @@ required until attestation signing is done (see [docs/SIGNING.md](../../docs/SIG
   so. A `Valid` catalog from a non-test signer is accepted without the switch.
 
 The manifest detects copy errors and changes made after the build. The catalog signature is the
-trust anchor: someone who can rewrite the package and its manifest can still change the files, but
-the signature check then fails unless that signer is trusted on the machine.
+trust anchor. The installer itself does not compare the `.inf` and `.sys` with the catalog: Windows
+does that when `pnputil /add-driver` stages the package, and refuses files that do not match.
 
 ## Verify
 
 1. Open **Settings → System → Sound**. "HushCore Sink" should appear under output devices and
    "HushCore Microphone" under input devices.
-2. Set the default output to HushCore Sink. Play a tone in the engine, or run
-   `hushcore-engine selftest 10`, and check that the **Microphone** input meter in another app (for
-   example Voice Recorder) moves. `hushcore-engine selftest 10` should report `xruns` = 0 after the
-   first second.
+2. Start HushCore with your microphone as input and HushCore Sink as output, not muted, and speak.
+   The input meter for **HushCore Microphone** in Sound settings or a recorder app should move.
+   `hushcore-engine selftest 10` plays silence, so it does not move the meter; it should report
+   `xruns` = 0 after the first second.
 3. `hushcore-engine virtual-device` should report the device as installed.
 4. Uninstall, then check that no "HushCore" endpoint, device (`Get-PnpDevice` with the hardware ID
    `ROOT\HushCoreVirtualAudio`), driver package (`Get-WindowsDriver -Online -All`, entries whose
@@ -168,7 +180,8 @@ the signature check then fails unless that signer is trusted on the machine.
 
 ## Not verified
 
-The code compiles and passes `infverif` in CI (x64 and ARM64). Nothing else has been checked:
+The code compiles and passes `infverif` in CI (x64 and ARM64), and the ring passes its user-mode test.
+Nothing else has been checked:
 
 - **Loading.** The package has not been installed or loaded on a Windows machine or VM. No device
   has been created by the installer and no endpoint has been seen in Sound settings.
@@ -192,7 +205,10 @@ The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 2. Runs `scripts\windows\build-driver.ps1 -Platform x64`, then `-Platform ARM64`.
 3. Runs `infverif.exe /w /u` on `dist\driver\windows\x64\HushCoreAudio.inf` and
    `dist\driver\windows\ARM64\HushCoreAudio.inf` (the job fails on a non-zero exit).
-4. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
+4. Adds the public test certificate as `dist\driver\windows\hushcore-test.cer`.
+5. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
+
+The `driver-rings` job compiles and runs `tests/ring_test.cpp` on Linux.
 
 The release workflow runs the same builds, then zips `scripts\windows\install-driver.ps1`,
 `scripts\windows\uninstall-driver.ps1` and `dist\driver\windows` into
