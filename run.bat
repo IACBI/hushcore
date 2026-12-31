@@ -3,13 +3,11 @@ rem HushCore launcher for Windows. It works when started from any folder.
 rem
 rem Usage: run.bat [options]
 rem   --rebuild   Rebuild the dashboard and the native engine even when they already exist.
-rem   --ai        Install the optional HQ AI components (PyTorch, DeepFilterNet) without asking.
-rem   --no-ai     Never ask about the HQ AI components.
 rem   --help      Show this help and exit.
 rem
 rem Without options: the dashboard is built only when backend\static is missing, venv is created
 rem once (and again when its Python no longer runs), backend\requirements.txt is installed again only
-rem when it changes, and every start asks whether to install HQ AI until DeepFilterNet is installed.
+rem when it changes.
 rem The native audio engine is built with cargo only when no engine binary exists yet, or with
 rem --rebuild. An engine in backend\bin takes precedence over a built one, so --rebuild renames it
 rem to hushcore-engine.old-N.exe after a successful build. Without Rust the Python engine is used.
@@ -18,23 +16,20 @@ rem Failures are caught with "||": "if errorlevel 1" misses the negative exit co
 setlocal
 
 set "FLAG_REBUILD="
-set "FLAG_AI="
-set "FLAG_NOAI="
 
 :parse_args
 if "%~1"=="" goto args_done
 if /i "%~1"=="-h" goto usage
 if /i "%~1"=="--help" goto usage
 if /i "%~1"=="--rebuild" set "FLAG_REBUILD=1"
-if /i "%~1"=="--ai" set "FLAG_AI=1"
-if /i "%~1"=="--no-ai" set "FLAG_NOAI=1"
+rem Shortcuts made for older versions may still pass these.
+if /i "%~1"=="--ai" echo HQ AI is part of the native engine now, so --ai is not needed any more.
+if /i "%~1"=="--no-ai" echo HQ AI is part of the native engine now, so --no-ai is not needed any more.
 if /i not "%~1"=="--rebuild" if /i not "%~1"=="--ai" if /i not "%~1"=="--no-ai" goto bad_arg
 shift
 goto parse_args
 
 :args_done
-if defined FLAG_AI if defined FLAG_NOAI goto conflict_ai
-
 cd /d "%~dp0"
 set "VENV_PY=venv\Scripts\python.exe"
 
@@ -84,7 +79,7 @@ rem and an interrupted creation leaves one without pip.
 if not exist "venv\" goto venv_create
 "%VENV_PY%" -c "import sys, pip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && goto venv_ready
 echo The virtual environment in venv does not work, for example because its Python was removed.
-echo Deleting and creating it again. If you had installed the HQ AI components, install them again.
+echo Deleting and creating it again.
 :venv_create
 echo Creating virtual environment in venv...
 python -m venv --clear venv || goto venv_failed
@@ -97,37 +92,6 @@ echo Installing core dependencies...
 "%VENV_PY%" -m pip install --quiet -r "backend\requirements.txt" || goto deps_failed
 copy /y "backend\requirements.txt" "venv\.deps-installed" >nul
 :deps_ready
-
-echo.
-echo HQ AI components (optional)
-if defined FLAG_NOAI goto ai_done
-if defined FLAG_AI goto ai_install
-"%VENV_PY%" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('df') else 1)" >nul 2>nul && goto ai_done
-"%VENV_PY%" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)" >nul 2>nul || goto ai_wrong_python
-echo PyTorch and DeepFilterNet are not installed. Eco DSP noise suppression works without them.
-echo The download is large. Pass --ai to install without this question, or --no-ai to skip it.
-set "ANSWER="
-set /p "ANSWER=Install the HQ AI components now? (y/N): "
-if /i not "%ANSWER%"=="y" goto ai_done
-
-:ai_install
-"%VENV_PY%" -c "import sys; sys.exit(0 if sys.version_info < (3, 12) else 1)" >nul 2>nul || goto ai_wrong_python
-echo Installing PyTorch (CPU build)...
-"%VENV_PY%" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu || goto ai_failed
-echo Installing DeepFilterNet...
-"%VENV_PY%" -m pip install -r "backend\requirements-ai.txt" || goto ai_failed
-goto ai_done
-
-:ai_wrong_python
-echo HQ AI needs Python 3.10 or 3.11, because DeepFilterNet has no packages for newer versions.
-echo Eco DSP noise suppression works with this Python. To use HQ AI, install Python 3.11, delete the
-echo venv folder and start HushCore with Python 3.11 first on PATH.
-goto ai_done
-
-:ai_failed
-echo [WARNING] HQ AI install failed. Continuing with Eco DSP.
-
-:ai_done
 
 echo.
 echo Native audio engine (optional)
@@ -158,7 +122,7 @@ goto engine_done
 if defined FLAG_REBUILD echo [WARNING] Rust ^(cargo^) was not found, so the native engine was not rebuilt.
 if exist "backend\bin\hushcore-engine.exe" goto engine_done
 if exist "engine\target\release\hushcore-engine.exe" goto engine_done
-echo Rust ^(cargo^) was not found, so the Python engine will be used.
+echo Rust ^(cargo^) was not found, so the Python engine will be used, without HQ AI.
 echo Install Rust from https://rustup.rs/ to enable the native engine. This is optional.
 goto engine_done
 
@@ -188,11 +152,9 @@ endlocal
 exit /b 0
 
 :usage
-echo Usage: run.bat [--rebuild] [--ai] [--no-ai] [--help]
+echo Usage: run.bat [--rebuild] [--help]
 echo.
 echo   --rebuild   Rebuild the dashboard and the native engine even when they already exist.
-echo   --ai        Install the optional HQ AI components without asking.
-echo   --no-ai     Never ask about the HQ AI components.
 echo   --help      Show this help and exit.
 endlocal
 exit /b 0
@@ -200,11 +162,6 @@ exit /b 0
 :bad_arg
 echo [ERROR] Unknown option: %~1
 echo Run "run.bat --help" to see the available options.
-endlocal
-exit /b 1
-
-:conflict_ai
-echo [ERROR] --ai and --no-ai cannot be used together.
 endlocal
 exit /b 1
 

@@ -105,7 +105,7 @@ def test_start_status_and_stop(make_client):
     assert status["latency_ms"] == 10.0
     assert status["gate_state"] is True
     assert len(status["fft_data"]) == 64
-    assert status["df_available"] is False
+    assert status["df_available"] is True
     assert status["vst_loaded"] is False
     assert status["vst_failed"] is False
 
@@ -472,3 +472,10 @@ def test_get_devices_carries_the_virtual_device_of_the_same_reply(make_client, c
     devices = make_client().get_devices()
     assert devices["virtual_device"]["installed"] is True
     assert [c["cmd"] for c in read_log(command_log)] == ["devices"]
+
+
+def test_an_engine_from_before_hq_ai_is_recognised(make_client, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_IS_OLD", "1")
+    client = make_client()
+    assert client.start() is True
+    assert client.get_status()["df_available"] is False

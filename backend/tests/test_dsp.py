@@ -1,4 +1,3 @@
-import contextlib
 import importlib.util
 import json
 import os
@@ -66,12 +65,7 @@ def eco_run(sr, x, strength):
 
 
 @pytest.fixture
-def no_deepfilter(monkeypatch):
-    monkeypatch.setattr(AudioProcessor, "_init_deep_filter", lambda self: None)
-
-
-@pytest.fixture
-def processor(no_deepfilter):
+def processor():
     return AudioProcessor(dict(DEFAULT_SETTINGS))
 
 
@@ -235,36 +229,6 @@ def test_update_settings_applies_while_running_without_rebuild(processor):
     processor._process_frame(frame)
     assert processor.eq is eq_before
     assert processor.eq.high_gain == pytest.approx(6.0)
-
-
-class _FakeTensor:
-    def __init__(self, arr):
-        self.arr = np.asarray(arr)
-
-    def float(self):
-        return self
-
-    def unsqueeze(self, dim):
-        return _FakeTensor(np.expand_dims(self.arr, dim))
-
-    def detach(self):
-        return self
-
-    def cpu(self):
-        return self
-
-    def numpy(self):
-        return self.arr
-
-
-class _FakeTorch:
-    @staticmethod
-    def from_numpy(arr):
-        return _FakeTensor(arr)
-
-    @staticmethod
-    def no_grad():
-        return contextlib.nullcontext()
 
 
 class _FakeDeepFilter:
