@@ -3,6 +3,7 @@ import importlib.util
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -119,5 +120,38 @@ def test_the_python_engine_uses_it():
         out = np.concatenate([processor._run_noise_suppression(f, cfg) for f in frames])
         assert processor._ns_path == "high"
         assert np.sqrt(np.mean(out[-9600:] ** 2)) < 0.0025, "steady noise must fall by more than 26 dB"
+    finally:
+        processor.deep_filter.close()
+
+
+VST3 = os.environ.get("HUSHCORE_TEST_VST3")
+
+
+@pytest.mark.skipif(not VST3, reason="HUSHCORE_TEST_VST3 does not name a VST3 reverb")
+def test_hq_ai_together_with_a_real_vst3_plugin():
+    processor = ap.AudioProcessor({**DEFAULT_SETTINGS, "vst_enabled": True, "vst_path": VST3}, [str(ENGINE)])
+    try:
+        processor._sync_vst(processor._snapshot())
+        assert processor.df_available and processor.vst_plugin is not None
+        cfg = {**DEFAULT_SETTINGS, "ns_mode": "high", "gate_enabled": False, "vst_enabled": True, "vst_path": VST3}
+        silence = np.zeros(FRAME, dtype=np.float32)
+
+        rng = np.random.default_rng(1)
+        out, seconds = [], []
+        for frame in (0.05 * rng.standard_normal((400, FRAME))).astype(np.float32):
+            began = time.perf_counter()
+            out.append(processor._process_frame(frame, cfg))
+            seconds.append(time.perf_counter() - began)
+        assert np.sqrt(np.mean(np.square(out[200:]))) < 0.005, "steady noise must fall by more than 20 dB"
+        assert np.median(seconds) < 0.5 * FRAME / 48000, "half of the time of a frame must stay free"
+
+        # HQ AI would remove a click, so it is off here. The echo shows that the plugin keeps its memory.
+        cfg["ns_mode"] = "off"
+        for _ in range(300):
+            processor._process_frame(silence, cfg)
+        processor._process_frame(np.full(FRAME, 0.5, dtype=np.float32), cfg)
+        echo = [np.abs(processor._process_frame(silence, cfg)).max() for _ in range(30)]
+        assert max(echo[10:]) > 1e-4
+        assert not processor._vst.failed and processor.df_available
     finally:
         processor.deep_filter.close()
