@@ -105,7 +105,7 @@ jobs:
           # Two runs: the modes exclude each other, and with both, InfVerif prints its help and reports success.
           foreach ($platform in 'x64', 'ARM64') {
             foreach ($mode in '/h', '/u') {
-              & $infverif.FullName $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
+              & $infverif.FullName /v $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }

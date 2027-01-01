@@ -188,7 +188,7 @@ hardware or a signed build.
 4. Uninstall leaves no device, file or module behind.
 
 **D. Backend and dashboard**
-1. `pytest backend/tests` passes on Python 3.10 and 3.12.
+1. `pytest backend/tests` passes on Python 3.10, 3.12, 3.14 and 3.15.
 2. `/api/devices` reports virtual-device status; the dashboard shows "installed / not installed"
    with the platform's install command instead of cable hints.
 3. `npm run build` succeeds.

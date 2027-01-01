@@ -105,11 +105,12 @@ def main():
 
     check_tones("played in exclusive mode", sink, microphone, 3.0, play=sd.WasapiSettings(exclusive=True))
 
-    start = time.monotonic()
-    for i in range(REOPENS):
+    start, silent = time.monotonic(), 0
+    for _ in range(REOPENS):
         with Player(sink).stream:
             heard, _ = record(microphone, 0.15)
-    check(f"opened and closed {REOPENS} times", True, f"{time.monotonic() - start:.1f} s")
+        silent += not heard.any()
+    check(f"opened and closed {REOPENS} times", silent == 0, f"{time.monotonic() - start:.1f} s, {silent} without sound")
     check_tones("after reopening", sink, microphone, 3.0)
     return 1 if failures else 0
 

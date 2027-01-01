@@ -6,7 +6,7 @@
 #   --help      Show this help and exit.
 #
 # Without options: the dashboard is built when backend/static is missing or older than frontend, venv is created
-# once (and again when its Python no longer runs), backend/requirements.txt is installed again only
+# once (and again when its Python no longer runs), backend/requirements.lock is installed again only
 # when it changes.
 # The native audio engine is built with cargo only when no engine binary exists yet or the existing
 # one is from before HQ AI was part of it, or with --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
@@ -152,9 +152,9 @@ fi
 
 # The lock holds the exact packages this version was tested with. They may have no build for a newer Python.
 requirements=backend/requirements.lock
-if ! "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 15) else 1)"; then
+if ! "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 16) else 1)"; then
     requirements=backend/requirements.txt
-    echo "[WARNING] HushCore was tested with Python 3.10 to 3.14. The newest packages are used with this Python."
+    echo "[WARNING] HushCore was tested with Python 3.10 to 3.15. The newest packages are used with this Python."
 fi
 # The stamp is a copy of that file kept inside venv, so pip runs only after a change.
 if ! cmp -s "$requirements" venv/.deps-installed 2>/dev/null; then

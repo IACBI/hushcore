@@ -178,8 +178,8 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
   `WriteOffset`.
 - Latency is roughly the ring fill, 20 ms in steady state, plus the engine's own buffering.
   `GetHWLatency` reports zero because there is no hardware FIFO.
-- `DriverVer` in the INF is `01/01/2027,0.1.1.0`. If the WDK StampInf step rewrites it during the
-  build, the packaged value is the one `pnputil` reads; that behaviour is not checked.
+- `DriverVer` in the INF is `01/01/2027,0.1.1.0`. The WDK's StampInf step replaces it with the
+  date and time of the build, so a later build counts as newer.
 - The uninstaller finds driver packages through `Get-WindowsDriver`, which does not depend on the
   display language. The installer and uninstaller print `pnputil` output as-is and do not parse it.
 - Endpoint names are fixed at build time. Changing them needs a new INF and a reinstall.
@@ -190,8 +190,8 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
   audio stack but is no client edition. The ARM64 package is built and checked, not loaded.
 - **Long use and real applications.** The loopback test sends about half a minute of audio through the driver.
   Sleep and resume, and the voice chat programs, have not been tried.
-- **Kernel tooling.** Driver Verifier runs without its I/O verification: with that check, Microsoft's own sample
-  driver brings the CI machine down as well. Static Driver Verifier and the WDK audio tests have not been run
+- **Kernel tooling.** Driver Verifier runs without DDI compliance checking and without I/O verification: with the
+  latter, Microsoft's own sample driver brings the CI machine down as well. Static Driver Verifier and the WDK audio tests have not been run
   (see [docs/SECURITY.md](../../docs/SECURITY.md)).
 - **Signing.** Test-signed only. Attestation signing is not done.
 

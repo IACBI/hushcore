@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12", "3.14"]
+        python-version: ["3.10", "3.12", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -146,14 +146,38 @@ jobs:
           uv pip compile backend/requirements.txt --universal --python-version 3.10 --generate-hashes --no-annotate -o backend/requirements.lock
           git diff --exit-code backend/requirements.lock
 
-      # CVE-2026-137940 (Pillow ImageMath, no fixed release yet) is not reachable: the backend uses
-      # Pillow only to draw the tray icon, which never loads ImageMath, and opens no image files. The
-      # step after this one fails as soon as there is a fixed release, so the exception cannot outlive it.
+      # pip-audit leaves out every package whose marker does not fit this machine, such as the ones for
+      # Python 3.10 or macOS. So the markers are removed, and each version of a package gets its own file.
+      #
+      # Two exceptions. The backend uses Pillow only to draw the tray icon and opens no image files:
+      # - CVE-2026-137940 (ImageMath) has no fixed release yet. The step after this one fails as soon as there is one.
+      # - Pillow 12.3.0 is the last one for Python 3.10; its other advisories are fixed in 13.0.0.
       - name: pip-audit
         if: ${{ !cancelled() }}
         run: |
           python -m pip install pip-audit
-          python -m pip_audit -r backend/requirements.lock --require-hashes --disable-pip --ignore-vuln CVE-2026-137940
+          python - <<'EOF'
+          import re
+          from collections import Counter
+          text = re.sub(r"\\\n", "", open("backend/requirements.lock").read())
+          seen = Counter()
+          for line in text.splitlines():
+              pin = re.match(r"([\w.-]+)==(\S+)[^#]*?(--hash.*)", line)
+              if not pin:
+                  if line and not line.startswith("#"):
+                      raise SystemExit(f"not understood: {line}")
+                  continue
+              name, version, hashes = pin.groups()
+              if (name, version) == ("pillow", "12.3.0"):
+                  continue
+              seen[name] += 1
+              with open(f"pins-{seen[name]}.txt", "a") as f:
+                  f.write(f"{name}=={version} {hashes}\n")
+          EOF
+          wc -l pins-*.txt
+          for pins in pins-*.txt; do
+            python -m pip_audit -r "$pins" --require-hashes --disable-pip --ignore-vuln CVE-2026-137940
+          done
 
       - name: The Pillow exception is still needed
         if: ${{ !cancelled() }}
@@ -292,7 +316,7 @@ jobs:
           # Two runs: the modes exclude each other, and with both, InfVerif prints its help and reports success.
           foreach ($platform in 'x64', 'ARM64') {
             foreach ($mode in '/h', '/u') {
-              & $infverif.FullName $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
+              & $infverif.FullName /v $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
@@ -319,8 +343,9 @@ jobs:
           path: dist/driver/windows/
           if-no-files-found: error
 
-      # All of Driver Verifier's standard checks but I/O verification (0x10): with that one, Microsoft's own
-      # sample driver brings these machines down too. An error found by the others stops the machine.
+      # Driver Verifier's standard checks without I/O verification (0x10) and DDI compliance checking (0x20000).
+      # With the first, Microsoft's own sample driver brings these machines down too. An error that the others
+      # find stops the machine.
       - name: Get ready for audio and turn Driver Verifier on
         shell: pwsh
         run: |
@@ -349,13 +374,17 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          foreach ($script in 'uninstall-driver.ps1', 'install-driver.ps1', 'uninstall-driver.ps1') {
-            $arguments = if ($script -like 'install*') { @('-AllowTestSigned') } else { @() }
-            & powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\$script" @arguments
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $left = Get-PnpDevice -PresentOnly | Where-Object { "$($_.FriendlyName) $($_.InstanceId)" -like '*HushCore*' }
           if ($left) { $left; throw 'something of the driver is left' }
+          $verified = verifier /query
+          $verified
+          if (-not ($verified -match 'HushCoreAudio\.sys.*\bload: *[1-9]')) { throw 'Driver Verifier did not watch the driver' }
 
   # GitHub's macOS runners allow passwordless sudo, so the plug-in is installed into coreaudiod and
   # exercised for real, then removed.

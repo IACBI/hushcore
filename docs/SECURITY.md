@@ -59,17 +59,21 @@ several reviewers, and each finding was traced in the code before it was fixed. 
 | Low | macOS install | the source could change between the check and the copy | the root-owned copy is checked again |
 | Low | macOS plug-in | a read overlapping a write could return mixed samples | per-frame atomic ring that detects the overlap |
 
-## Known open item
+## Known open items
 
 Pillow has an advisory without a fixed release (CVE-2026-137940, `ImageMath`). HushCore uses Pillow only to
 draw its tray icon and opens no image files, so the affected code is not reached. CI ignores this one
 identifier until a fix is published.
 
+Python 3.10 gets Pillow 12.3.0, the last version for it. Its other advisories are fixed in 13.0.0, which needs
+Python 3.11. They concern reading and writing image files and functions that the tray icon does not use. Use
+Python 3.11 or newer if you can: Python 3.10 itself no longer gets security fixes.
+
 ## Not yet verified
 
 The review was static. CI loads the Windows driver under Driver Verifier (special pool, forced IRQL checking,
-pool tracking, deadlock detection, security and miscellaneous checks), but without I/O verification, which the CI
-machines do not survive even with Microsoft's sample driver. Neither the driver nor the Core Audio plug-in has run
+pool tracking, DMA checking, deadlock detection, security and miscellaneous checks), but without DDI compliance
+checking and without I/O verification, which the CI machines do not survive even with Microsoft's sample driver. Neither the driver nor the Core Audio plug-in has run
 under a fuzzer, and the driver not under Static Driver Verifier. Before a signed release, run Driver Verifier with
 all standard settings on a test machine, Static Driver Verifier on the project, and the WDK's audio WHQL tests that
 apply to virtual devices.

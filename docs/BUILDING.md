@@ -25,7 +25,7 @@ cd frontend && npm ci && npm test && npm run build
 start, and then launch the backend on `http://127.0.0.1:8000`. They do not run the tests.
 
 `backend/requirements.txt` says what the backend needs, `backend/requirements.lock` which versions the launchers install,
-with their hashes, for Python 3.10 to 3.14. After a change to the first file, run the command at the top of the second one
+with their hashes, for Python 3.10 to 3.15. After a change to the first file, run the command at the top of the second one
 ([uv](https://docs.astral.sh/uv/) needed); CI fails when they do not match. Add `--upgrade` to move to the newest versions,
 then run the tests. A weekly CI run tests the newest versions that the first file allows and looks for published
 vulnerabilities.
@@ -101,18 +101,18 @@ bash tools/linux-docker/run.sh
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request:
+`.github/workflows/ci.yml` runs on every push and pull request, and once a week:
 
 | Job | Runner | What it proves |
 | --- | --- | --- |
 | `no-third-party-audio` | ubuntu | no source refers to third-party virtual audio software |
-| `backend` | ubuntu, Python 3.10 and 3.12 | API, engine client, DSP, device rules, dashboard under its CSP |
-| `frontend` | ubuntu | theme contrast and visualizer tests, dashboard builds |
-| `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages |
+| `backend` | ubuntu, Python 3.10, 3.12, 3.14 and 3.15 | API, engine client, DSP, device rules, dashboard under its CSP |
+| `frontend` | ubuntu | theme contrast, visualizer and load warning tests, dashboard builds |
+| `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages, except [two for Pillow](SECURITY.md#known-open-items) |
 | `driver-rings` | ubuntu | loopback ring logic of the Windows driver and the macOS plug-in |
 | `engine` | windows, macos-15, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark |
 | `linux-e2e` | ubuntu-24.04 + Docker | audio reaches HushCore Microphone; reconnect; cleanup |
-| `windows-driver` | windows-2022 | driver builds for x64 and ARM64 (test-signed), InfVerif passes on both |
+| `windows-driver` | windows-2022 | driver builds for x64 and ARM64 (test-signed), InfVerif passes on both; the x64 one installs, carries audio unchanged and uninstalls, under Driver Verifier |
 | `macos-plugin` | macos-15 | plug-in builds, installs into coreaudiod, runs the loopback test (delivery check only when the recording is silent, as without microphone permission), uninstalls |
 
 Hardware-only checks (a real unplug, sleep/resume, a test-signed driver on a VM) are listed in
