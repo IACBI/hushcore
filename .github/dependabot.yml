@@ -1,0 +1,25 @@
+# The Python packages are pinned in backend/requirements.lock, which Dependabot cannot regenerate for
+# every platform. The weekly CI run checks them instead; docs/BUILDING.md says how to update them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /engine
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        update-types: [minor, patch]

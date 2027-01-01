@@ -89,14 +89,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
-      - name: Test-signing certificate
-        shell: pwsh
-        run: |
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=WDKTestCert HushCore" `
-              -CertStoreLocation Cert:\LocalMachine\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(1)
-          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
       - name: Build and stage
         shell: pwsh
         run: |
@@ -110,15 +102,22 @@ jobs:
           $infverif = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools\*\x64\infverif.exe" |
               Sort-Object FullName | Select-Object -Last 1
           if (-not $infverif) { throw 'infverif.exe not found: the WDK is missing on this runner' }
+          # Two runs: the modes exclude each other, and with both, InfVerif prints its help and reports success.
           foreach ($platform in 'x64', 'ARM64') {
-            & $infverif.FullName /w /u "dist\driver\windows\$platform\HushCoreAudio.inf"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($mode in '/h', '/u') {
+              & $infverif.FullName /v $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
       - name: Package
         shell: pwsh
         run: |
-          # The public half of the test certificate; the private key stays in this runner's store.
-          Copy-Item "$env:RUNNER_TEMP\hushcore-test.cer" dist\driver\windows\
+          $shipped = (Get-PfxCertificate dist\driver\windows\hushcore-test.cer).Thumbprint
+          foreach ($catalog in Get-ChildItem dist\driver\windows\*\HushCoreAudio.cat) {
+            if ((Get-AuthenticodeSignature $catalog.FullName).SignerCertificate.Thumbprint -ne $shipped) {
+              throw "$catalog is not signed by hushcore-test.cer"
+            }
+          }
           # Keep the repository layout: install-driver.ps1 resolves dist\driver\windows\<arch> two levels up.
           7z a "hushcore-driver-$env:RELEASE_NAME-windows-testsigned.zip" `
               scripts\windows\install-driver.ps1 scripts\windows\uninstall-driver.ps1 dist\driver\windows | Out-Null

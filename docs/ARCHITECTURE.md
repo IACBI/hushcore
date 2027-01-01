@@ -98,7 +98,7 @@ OS, and no custom kernel/user-space channel exists to attack.
 | Mechanism | PortCls **WaveRT** kernel driver, root-enumerated (`ROOT\HushCoreVirtualAudio`) | **AudioServerPlugIn** loaded by `coreaudiod` | PipeWire `libpipewire-module-loopback` drop-in, or PulseAudio `module-null-sink` + `module-remap-source` |
 | Official API | WDK PortCls / KS, INF | Core Audio `AudioServerPlugIn.h` | PipeWire / PulseAudio modules |
 | Privilege | kernel; admin to install | runs sandboxed in `coreaudiod`; admin to install | none (user session) |
-| Format | 48 kHz, stereo, 32-bit float, fixed | 44.1 / 48 kHz, stereo, 32-bit float | server-converted; engine writes mono f32 |
+| Format | 48 kHz, stereo, 32-bit PCM, fixed | 44.1 / 48 kHz, stereo, 32-bit float | server-converted; engine writes mono f32 |
 | Clock | QPC-driven position; loopback ring absorbs drift | host-clock zero-timestamps, one clock for both devices | graph clock (PipeWire) |
 | Install | `scripts/windows/install-driver.ps1` (pnputil + SetupAPI) | `scripts/macos/install-plugin.sh` | `scripts/linux/install-virtual-mic.sh` |
 | Signing | attestation (Partner Center) for release; test-signing for dev | Developer ID + notarization | none |
@@ -179,7 +179,8 @@ hardware or a signed build.
 
 **C. Virtual device**
 1. Windows driver builds with the WDK (`msbuild`) into `.sys` + `.inf` + `.cat` *(CI)*; INF passes
-   `infverif` *(CI)*; install/uninstall scripts are idempotent *(manual, test-signed VM)*.
+   `infverif` *(CI)*; installed on the runner under Driver Verifier, tones written to `HushCore Sink` are
+   read back from `HushCore Microphone`, and it can be removed and installed again *(CI)*.
 2. macOS plug-in builds as a universal bundle *(CI)*; installed on the runner, `HushCore
    Microphone` appears and a tone written to `HushCore Sink` is read back *(CI)*.
 3. Linux: in Docker with PipeWire, the engine's tone reaches `HushCore Microphone` (recorded with
@@ -187,7 +188,7 @@ hardware or a signed build.
 4. Uninstall leaves no device, file or module behind.
 
 **D. Backend and dashboard**
-1. `pytest backend/tests` passes on Python 3.10 and 3.12.
+1. `pytest backend/tests` passes on Python 3.10, 3.12, 3.14 and 3.15.
 2. `/api/devices` reports virtual-device status; the dashboard shows "installed / not installed"
    with the platform's install command instead of cable hints.
 3. `npm run build` succeeds.

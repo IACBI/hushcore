@@ -57,9 +57,11 @@ AddReg=HushCore.Interface.Render.AddReg
 AddReg=HushCore.Interface.Capture.AddReg
 
 [HushCore.Interface.Render.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
 HKR,,FriendlyName,,%RenderEndpointName%
 
 [HushCore.Interface.Capture.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
 HKR,,FriendlyName,,%CaptureEndpointName%
 
 ; The topology bridge pins carry these GUIDs as their Name. PortCls reports the endpoint
@@ -89,6 +91,7 @@ ServiceName="HushCore Virtual Audio Service"
 DiskName="HushCore Virtual Audio Installation Disk"
 RenderEndpointName="HushCore Sink"
 CaptureEndpointName="HushCore Microphone"
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"

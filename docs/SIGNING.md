@@ -26,7 +26,7 @@ test signing.
 5. Ship the returned files. Attestation-signed drivers install on retail Windows client editions;
    Windows Server and Windows Update distribution need full HLK certification instead.
 
-Before submitting: run InfVerif (`infverif /w /u`), Code Analysis and Static Driver Verifier on the
+Before submitting: run InfVerif (`infverif /h`), Code Analysis and Static Driver Verifier on the
 project, and the driver must pass Driver Verifier on a test machine.
 
 ## macOS: Core Audio plug-in

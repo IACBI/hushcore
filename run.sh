@@ -6,7 +6,7 @@
 #   --help      Show this help and exit.
 #
 # Without options: the dashboard is built when backend/static is missing or older than frontend, venv is created
-# once (and again when its Python no longer runs), backend/requirements.txt is installed again only
+# once (and again when its Python no longer runs), backend/requirements.lock is installed again only
 # when it changes.
 # The native audio engine is built with cargo only when no engine binary exists yet or the existing
 # one is from before HQ AI was part of it, or with --rebuild. An engine in backend/bin takes precedence over a built one, so --rebuild renames it to
@@ -150,11 +150,17 @@ if ! venv_works; then
     "$VENV_PY" -m pip install --quiet --upgrade pip || echo "[WARNING] Could not upgrade pip. Continuing with the bundled version."
 fi
 
-# The stamp is a copy of the requirements file kept inside venv, so pip runs only after a change.
-if ! cmp -s backend/requirements.txt venv/.deps-installed 2>/dev/null; then
+# The lock holds the exact packages this version was tested with. They may have no build for a newer Python.
+requirements=backend/requirements.lock
+if ! "$VENV_PY" -c "import sys; sys.exit(0 if sys.version_info < (3, 16) else 1)"; then
+    requirements=backend/requirements.txt
+    echo "[WARNING] HushCore was tested with Python 3.10 to 3.15. The newest packages are used with this Python."
+fi
+# The stamp is a copy of that file kept inside venv, so pip runs only after a change.
+if ! cmp -s "$requirements" venv/.deps-installed 2>/dev/null; then
     echo "Installing core dependencies..."
-    "$VENV_PY" -m pip install --quiet -r backend/requirements.txt || fail "Installing backend/requirements.txt failed."
-    cp backend/requirements.txt venv/.deps-installed
+    "$VENV_PY" -m pip install --quiet -r "$requirements" || fail "Installing $requirements failed."
+    cp "$requirements" venv/.deps-installed
 fi
 
 if ! "$VENV_PY" -c "import sounddevice" >/dev/null 2>&1; then

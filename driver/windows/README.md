@@ -5,8 +5,9 @@ virtual audio software is needed. The engine writes to **HushCore Sink** (render
 **HushCore Microphone** (capture). The driver copies frames between the two.
 
 Status: the driver builds in CI for **x64 and ARM64** (Release, test-signed), and `infverif` passes on
-both packages (`windows-driver` job in `.github/workflows/ci.yml`). It has **not been loaded on a real
-Windows machine**, so the audio path through it is unverified. See "Not verified" below.
+both packages. CI also **installs the x64 package on Windows Server 2022**, sends audio through it under
+Driver Verifier and removes it again (`windows-driver` job in `.github/workflows/ci.yml`). What that leaves
+open is listed under "Not verified" below.
 
 ## Files
 
@@ -32,17 +33,19 @@ Install, uninstall and build scripts are in `scripts/windows/`.
 
 - **Subdevices.** `WaveRender`, `TopologyRender`, `WaveCapture`, `TopologyCapture`, registered in
   `StartDevice`. Each filter has two pins, and the pins are joined through bridge pins.
-  Render: wave host IN (0) and bridge OUT (1) connect to topology bridge IN (0) and speaker OUT (1).
+  Render: wave host IN (0) and bridge OUT (1) connect to topology bridge IN (0) and line OUT (1).
   Capture is the mirror image. The physical connections join the bridge pins: wave 1 → topology 0 for
-  render, topology 1 ↔ wave 1 for capture.
-- **Endpoint names.** The outermost topology pin carries a `Name` GUID: the speaker OUT pin on render,
+  render, topology 1 ↔ wave 1 for capture. PortCls keeps the pointers to the subdevice names, so the names
+  are static.
+- **Endpoint names.** The outermost topology pin carries a `Name` GUID: the line OUT pin on render,
   the microphone IN pin on capture. The INF maps those GUIDs under
   `HKLM\SYSTEM\CurrentControlSet\Control\MediaCategories` to "HushCore Sink" and
-  "HushCore Microphone". The render category is `KSNODETYPE_SPEAKER`; the capture category is
-  `KSNODETYPE_MICROPHONE`.
-- **Format.** Pins and `DataRangeIntersection` accept only 48 kHz, 2 channels, 32-bit IEEE float,
+  "HushCore Microphone". The render category is `KSNODETYPE_LINE_CONNECTOR`, because Windows calls every
+  `KSNODETYPE_SPEAKER` pin "Speakers" whatever its name; the capture category is `KSNODETYPE_MICROPHONE`.
+- **Format.** Pins and `DataRangeIntersection` accept only 48 kHz, 2 channels, 32-bit PCM,
   `WAVEFORMATEXTENSIBLE`, `KSAUDIO_SPEAKER_STEREO`. `NewStream` rejects any other format. There is
-  no conversion in the driver.
+  no conversion in the driver: in shared mode Windows converts from and to the formats of the applications.
+  It has to be PCM, because Windows leaves an endpoint whose pin offers only float "not present".
 - **Minimum Windows.** The INF targets Windows 10 2004 (build 19041) and later: `ExAllocatePool2` and
   `pnputil /remove-device` do not exist before it.
 - **Loopback ring.** 16384 frames (8 bytes each, 128 KiB), allocated with `ExAllocatePool2`
@@ -103,7 +106,9 @@ Outputs:
 
 Project settings that matter for packaging:
 - `SkipPackageVerification=true`. The WDK's build-time package verifier cannot load `InfVerif.dll` on
-  hosted runners, so CI runs `infverif.exe /w /u` on the staged `.inf` for both platforms instead.
+  hosted runners, so CI runs `infverif.exe` on the staged `.inf` for both platforms instead, with `/h` (signature
+  requirements) and `/u` (universal driver). The stricter `/w` (driver isolation) objects to the two
+  `MediaCategories` keys that hold the endpoint names.
 - inf2cat target OS list: `10_X64` for x64, `10_RS3_ARM64` for ARM64 (Windows 10 on ARM64 starts at 1709).
 - `ApiValidator` is disabled for ARM64 only: its analyzer is an x86 tool that cannot load ARM64
   binaries on x64 build hosts. The x64 build validates the same source.
@@ -116,11 +121,12 @@ Project settings that matter for packaging:
 Only run these yourself, from an elevated shell. The scripts never change boot settings.
 
 1. `bcdedit /set testsigning on`, then reboot.
-2. For a package from CI or a release archive, trust its test certificate first, or Windows rejects the
-   catalog. Do this on a test machine only, and delete the certificate from both stores afterwards:
+2. Trust the package's test certificate first, or Windows asks whether to install a driver from an unknown
+   publisher. Do this on a test machine only, and delete the certificate from both stores afterwards:
    `Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation Cert:\LocalMachine\Root`,
-   and the same with `Cert:\LocalMachine\TrustedPublisher`. The file holds no private key; the key stays in
-   the certificate store of the CI runner, which is discarded.
+   and the same with `Cert:\LocalMachine\TrustedPublisher`. `build-driver.ps1` writes the file: it is the
+   public half of the certificate that the WDK made and signed the package with. For packages from CI and
+   releases, the private key was in the certificate store of the CI runner, which is discarded.
 3. Build (above) if you have no package, then from an elevated PowerShell:
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned`
    The installer checks the package first (see "Package integrity" below), warns if test signing is
@@ -169,44 +175,39 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
 
 - Single render stream, single capture stream (see Limits).
 - Position is a byte offset wrapped to the cyclic buffer size, reported as `PlayOffset` and
-  `WriteOffset`. The audio engine must accept that (see Not verified).
+  `WriteOffset`.
 - Latency is roughly the ring fill, 20 ms in steady state, plus the engine's own buffering.
   `GetHWLatency` reports zero because there is no hardware FIFO.
-- `DriverVer` in the INF is `01/01/2027,0.1.1.0`. If the WDK StampInf step rewrites it during the
-  build, the packaged value is the one `pnputil` reads; that behaviour is not checked.
+- `DriverVer` in the INF is `01/01/2027,0.1.1.0`. The WDK's StampInf step replaces it with the
+  date and time of the build, so a later build counts as newer.
 - The uninstaller finds driver packages through `Get-WindowsDriver`, which does not depend on the
   display language. The installer and uninstaller print `pnputil` output as-is and do not parse it.
 - Endpoint names are fixed at build time. Changing them needs a new INF and a reinstall.
 
 ## Not verified
 
-The code compiles and passes `infverif` in CI (x64 and ARM64), and the ring passes its user-mode test.
-Nothing else has been checked:
-
-- **Loading.** The package has not been installed or loaded on a Windows machine or VM. No device
-  has been created by the installer and no endpoint has been seen in Sound settings.
-- **Runtime behaviour.** The timer cadence, the notification contract, the engine's use of
-  `GetPosition` (wrapped byte offsets) and the lack of position/clock registers have not been tested.
-- **Endpoint naming.** The "HushCore Sink (HushCore Virtual Audio)" form depends on PortCls and
-  MMDevices behaving as described.
-- **Topology connections.** The bridge pin indices (wave 1 and topology 0 for render, topology 1 and
-  wave 1 for capture) are unverified at runtime, though they compile.
-- **Sample rates.** Only 48 kHz is advertised. Windows shared-mode resampling is expected to handle
-  other app formats; this is not tested.
-- **Kernel tooling.** Driver Verifier, Static Driver Verifier and the WDK audio WHQL tests have not
-  been run (see [docs/SECURITY.md](../../docs/SECURITY.md)).
+- **Windows 10 and 11 clients, ARM64.** CI installs the x64 package on Windows Server 2022, which has the same
+  audio stack but is no client edition. The ARM64 package is built and checked, not loaded.
+- **Long use and real applications.** The loopback test sends about half a minute of audio through the driver.
+  Sleep and resume, and the voice chat programs, have not been tried.
+- **Kernel tooling.** Driver Verifier runs without DDI compliance checking and without I/O verification: with the
+  latter, Microsoft's own sample driver brings the CI machine down as well. Static Driver Verifier and the WDK audio tests have not been run
+  (see [docs/SECURITY.md](../../docs/SECURITY.md)).
 - **Signing.** Test-signed only. Attestation signing is not done.
 
 ## CI steps (windows-2022)
 
 The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 
-1. Creates a self-signed code-signing certificate and trusts it for test signing.
-2. Runs `scripts\windows\build-driver.ps1 -Platform x64`, then `-Platform ARM64`.
-3. Runs `infverif.exe /w /u` on `dist\driver\windows\x64\HushCoreAudio.inf` and
-   `dist\driver\windows\ARM64\HushCoreAudio.inf` (the job fails on a non-zero exit).
-4. Adds the public test certificate as `dist\driver\windows\hushcore-test.cer`.
-5. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
+1. Runs `scripts\windows\build-driver.ps1 -Platform x64`, then `-Platform ARM64`.
+2. Runs `infverif.exe /h` and `/u` on both packages.
+3. Checks that `hushcore-test.cer` signed both packages, and trusts it.
+4. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
+5. Turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`) and installs the x64 package.
+6. Runs `tests\loopback_test.py`: a tone per channel goes into HushCore Sink in shared and exclusive mode, and the
+   recording of HushCore Microphone must hold these tones at the same level, without a gap and with nothing else.
+   The streams are also opened and closed 40 times.
+7. Uninstalls the driver, installs it again and uninstalls it, and checks that no device is left.
 
 The `driver-rings` job compiles and runs `tests/ring_test.cpp` on Linux.
 

@@ -20,7 +20,7 @@ pack() {
     cp "$2" README.md CHANGELOG.md LICENSE engine/models/deepfilternet3/LICENSE-DeepFilterNet \
         "$dashboard/THIRD-PARTY-LICENSES.txt" "$app/"
     cp -R docs "$app/"
-    cp backend/*.py backend/requirements.txt "$app/backend/"
+    cp backend/*.py backend/requirements.txt backend/requirements.lock "$app/backend/"
     cp -R "$dashboard/backend/static" "$app/backend/"
     cp scripts/dashboard_is_current.py "$app/scripts/"
     unzip -q "$archives/hushcore-engine-$release-$1.zip" 'hushcore-engine*' -d "$app/backend/bin"

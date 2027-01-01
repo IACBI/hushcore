@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  # Finds new vulnerabilities, and new packages that break HushCore, while nobody changes the code.
+  schedule:
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -32,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.10", "3.12", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -40,7 +43,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: backend/requirements*.txt
+          cache-dependency-path: backend/requirements.lock
 
       # One backend test loads the built dashboard under its Content-Security-Policy and is skipped
       # when there is none.
@@ -64,12 +67,21 @@ jobs:
           sudo apt-get install -y libportaudio2 pulseaudio
           pulseaudio --start --exit-idle-time=-1
 
-      # Only what the tests import. pedalboard and pystray are not needed without audio hardware or a desktop.
-      - name: Install test dependencies
-        run: python -m pip install fastapi uvicorn numpy scipy sounddevice httpx pytest
+      # The same packages that run.sh and run.bat install.
+      - name: Install the pinned packages
+        run: |
+          python -m pip install --require-hashes -r backend/requirements.lock
+          python -m pip install httpx pytest
 
       - name: Run tests
         run: python -m pytest backend/tests -q
+
+      # requirements.txt is what a Python newer than the pinned packages gets.
+      - name: Run tests with the newest packages
+        if: github.event_name == 'schedule'
+        run: |
+          python -m pip install --upgrade --upgrade-strategy eager -r backend/requirements.txt
+          python -m pytest backend/tests -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -126,19 +138,51 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit --file engine/Cargo.lock
 
-      # CVE-2026-137940 (Pillow ImageMath, no fixed release yet) is not reachable: the backend uses
-      # Pillow only to draw the tray icon, which never loads ImageMath, and opens no image files. The
-      # step after this one fails as soon as there is a fixed release, so the exception cannot outlive it.
+      # uv keeps the pinned versions that still fit, so only a change of requirements.txt makes a difference.
+      - name: requirements.lock belongs to requirements.txt
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install uv==0.13.5
+          uv pip compile backend/requirements.txt --universal --python-version 3.10 --generate-hashes --no-annotate -o backend/requirements.lock
+          git diff --exit-code backend/requirements.lock
+
+      # pip-audit leaves out every package whose marker does not fit this machine, such as the ones for
+      # Python 3.10 or macOS. So the markers are removed, and each version of a package gets its own file.
+      #
+      # Two exceptions. The backend uses Pillow only to draw the tray icon and opens no image files:
+      # - CVE-2026-137940 (ImageMath) has no fixed release yet. The step after this one fails as soon as there is one.
+      # - Pillow 12.3.0 is the last one for Python 3.10; its other advisories are fixed in 13.0.0.
       - name: pip-audit
         if: ${{ !cancelled() }}
         run: |
           python -m pip install pip-audit
-          python -m pip_audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940
+          python - <<'EOF'
+          import re
+          from collections import Counter
+          text = re.sub(r"\\\n", "", open("backend/requirements.lock").read())
+          seen = Counter()
+          for line in text.splitlines():
+              pin = re.match(r"([\w.-]+)==(\S+)[^#]*?(--hash.*)", line)
+              if not pin:
+                  if line and not line.startswith("#"):
+                      raise SystemExit(f"not understood: {line}")
+                  continue
+              name, version, hashes = pin.groups()
+              if (name, version) == ("pillow", "12.3.0"):
+                  continue
+              seen[name] += 1
+              with open(f"pins-{seen[name]}.txt", "a") as f:
+                  f.write(f"{name}=={version} {hashes}\n")
+          EOF
+          wc -l pins-*.txt
+          for pins in pins-*.txt; do
+            python -m pip_audit -r "$pins" --require-hashes --disable-pip --ignore-vuln CVE-2026-137940
+          done
 
       - name: The Pillow exception is still needed
         if: ${{ !cancelled() }}
         run: |
-          python -m pip_audit -r backend/requirements.txt -f json -o audit.json || true
+          python -m pip_audit -r backend/requirements.lock --require-hashes --disable-pip -f json -o audit.json || true
           python - <<'EOF'
           import json
           found = [v for d in json.load(open("audit.json"))["dependencies"] for v in d.get("vulns", [])
@@ -189,22 +233,27 @@ jobs:
 
       - run: cargo test --release --locked
 
-      # The Python engine borrows HQ AI from the native engine built above. No test may be skipped.
+      # The Python engine borrows HQ AI from the native engine built above. No test may be skipped, except
+      # the one with a real VST3 plugin where there is none to install.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Install PortAudio
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y libportaudio2 pulseaudio && pulseaudio --start --exit-idle-time=-1
+        run: |
+          sudo apt-get install -y libportaudio2 pulseaudio dragonfly-reverb-vst3
+          pulseaudio --start --exit-idle-time=-1
+          echo "HUSHCORE_TEST_VST3=/usr/lib/vst3/DragonflyHallReverb.vst3" >> "$GITHUB_ENV"
 
       - name: HQ AI in the Python engine
         shell: bash # with pipefail
         working-directory: .
         run: |
-          python -m pip install -r backend/requirements.txt pytest
+          python -m pip install --require-hashes -r backend/requirements.lock
+          python -m pip install pytest
           python -m pytest backend/tests/test_hq_ai.py -q -rs | tee result.txt
-          ! grep -q skipped result.txt
+          ! grep SKIPPED result.txt | grep -qv HUSHCORE_TEST_VST3
 
       - run: cargo clippy --release --locked --all-targets -- -D warnings
 
@@ -227,21 +276,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash tools/linux-docker/run.sh
 
+  # The driver is installed on the runner, which allows test-signed drivers, and audio goes through it. If it
+  # brings the machine down, the job ends at its time limit without a log.
   windows-driver:
     runs-on: windows-2022
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
-
-      - name: Test-signing certificate
-        shell: pwsh
-        run: |
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=WDKTestCert HushCore" `
-              -CertStoreLocation Cert:\LocalMachine\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(1)
-          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
 
       - name: Build x64 and ARM64
         shell: pwsh
@@ -270,21 +313,78 @@ jobs:
           $infverif = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools\*\x64\infverif.exe" |
               Sort-Object FullName | Select-Object -Last 1
           if (-not $infverif) { throw 'infverif.exe not found: the WDK is missing on this runner' }
+          # Two runs: the modes exclude each other, and with both, InfVerif prints its help and reports success.
           foreach ($platform in 'x64', 'ARM64') {
-            & $infverif.FullName /w /u "dist\driver\windows\$platform\HushCoreAudio.inf"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($mode in '/h', '/u') {
+              & $infverif.FullName /v $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
 
-      # The public half only; the private key stays in this runner's certificate store.
-      - name: Add the test certificate
+      # The WDK signs with a certificate that it makes itself. Everyone who installs the package must trust
+      # exactly that one, so both platforms need the same.
+      - name: Trust the test certificate
         shell: pwsh
-        run: Copy-Item "$env:RUNNER_TEMP\hushcore-test.cer" dist\driver\windows\
+        run: |
+          $shipped = (Get-PfxCertificate dist\driver\windows\hushcore-test.cer).Thumbprint
+          foreach ($platform in 'x64', 'ARM64') {
+            foreach ($file in 'HushCoreAudio.cat', 'HushCoreAudio.sys') {
+              $signer = (Get-AuthenticodeSignature "dist\driver\windows\$platform\$file").SignerCertificate.Thumbprint
+              if ($signer -ne $shipped) { throw "$platform\$file is not signed by hushcore-test.cer" }
+            }
+          }
+          foreach ($store in 'Root', 'TrustedPublisher') {
+            Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hushcore-driver-windows-testsigned
           path: dist/driver/windows/
           if-no-files-found: error
+
+      # Driver Verifier's standard checks without I/O verification (0x10) and DDI compliance checking (0x20000).
+      # With the first, Microsoft's own sample driver brings these machines down too. An error that the others
+      # find stops the machine.
+      - name: Get ready for audio and turn Driver Verifier on
+        shell: pwsh
+        run: |
+          verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service AudioEndpointBuilder, Audiosrv
+          # Windows Server does not let programs use the microphone.
+          $key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty (Split-Path $key) Value Allow
+          Set-ItemProperty $key Value Allow
+          python -m pip install numpy sounddevice
+          exit $LASTEXITCODE
+
+      - name: Install the driver
+        timeout-minutes: 3
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+
+      - name: Loopback test
+        timeout-minutes: 5
+        run: python driver\windows\tests\loopback_test.py
+
+      # Driver Verifier looks for lost memory when the driver is unloaded.
+      - name: Uninstall, install again, uninstall
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $left = Get-PnpDevice -PresentOnly | Where-Object { "$($_.FriendlyName) $($_.InstanceId)" -like '*HushCore*' }
+          if ($left) { $left; throw 'something of the driver is left' }
+          $verified = verifier /query
+          $verified
+          if (-not ($verified -match 'HushCoreAudio\.sys.*\bload: *[1-9]')) { throw 'Driver Verifier did not watch the driver' }
 
   # GitHub's macOS runners allow passwordless sudo, so the plug-in is installed into coreaudiod and
   # exercised for real, then removed.

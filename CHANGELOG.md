@@ -5,6 +5,27 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+### Added
+
+- The dashboard says when audio processing needs more than 80 % of its time for three seconds, so that the voice may
+  drop out. With HQ AI on, one click changes to Eco DSP. Nothing changes by itself.
+- The Python packages are pinned to exact, hash-checked versions in `backend/requirements.lock`, so an installation
+  with Python 3.10 to 3.15 gets the versions that were tested. A newer Python gets the newest packages that
+  `backend/requirements.txt` allows.
+- CI installs the Windows driver, sends audio through it under Driver Verifier and removes it again. It also runs every
+  week, to find new vulnerabilities and packages that break HushCore.
+- CI tests HQ AI together with a real VST3 reverb.
+
+### Fixed
+
+- **The Windows driver of 0.1.0 and 0.1.1 showed no devices.** It loaded, but HushCore Sink and HushCore Microphone never
+  appeared: Windows could not open the driver's filters, because their names were kept in memory that was no longer
+  valid, and it does not use an endpoint that offers only float samples. The output would also have been called
+  "Speakers". Both devices now appear with their own names.
+- The Windows driver archive contained a certificate that had not signed the driver, so trusting it did not help. It now
+  contains the right one.
+- CI checks the driver's INF file. The check before only printed the tool's help.
+
 ## [0.1.1] - 2027-01-01
 
 ### Fixed
