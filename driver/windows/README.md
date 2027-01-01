@@ -172,7 +172,7 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
   `WriteOffset`. The audio engine must accept that (see Not verified).
 - Latency is roughly the ring fill, 20 ms in steady state, plus the engine's own buffering.
   `GetHWLatency` reports zero because there is no hardware FIFO.
-- `DriverVer` in the INF is `12/31/2026,0.1.0.0`. If the WDK StampInf step rewrites it during the
+- `DriverVer` in the INF is `01/01/2027,0.1.1.0`. If the WDK StampInf step rewrites it during the
   build, the packaged value is the one `pnputil` reads; that behaviour is not checked.
 - The uninstaller finds driver packages through `Get-WindowsDriver`, which does not depend on the
   display language. The installer and uninstaller print `pnputil` output as-is and do not parse it.

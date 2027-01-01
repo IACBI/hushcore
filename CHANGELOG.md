@@ -5,6 +5,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
 ### Fixed
 
 - **Short dropouts after starting** on Windows in shared mode. Some starts met the microphone's packets at the same
