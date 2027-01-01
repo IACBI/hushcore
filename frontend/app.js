@@ -404,6 +404,8 @@ function renderEffectTabs() {
 }
 
 function setNSMode(mode) {
+    // The load until now says nothing about the new mode.
+    renderOverload(overloadWatch(NaN, false, 0));
     return changeSetting('ns_mode', mode);
 }
 
@@ -1047,7 +1049,10 @@ function setupControls() {
 
     for (const c of CHECK_CONTROLS) c.el.addEventListener('change', () => changeSetting(c.key, c.el.checked));
     for (const c of RANGE_CONTROLS) bindRange(c);
-    $('overload-eco').addEventListener('click', () => setNSMode('eco'));
+    $('overload-eco').addEventListener('click', () => {
+        setNSMode('eco');
+        NS_BUTTONS.eco.focus();
+    });
     $('gain-review-raise').addEventListener('click', () => answerGainReview(formerGain()));
     $('gain-review-keep').addEventListener('click', () => answerGainReview(settings.input_gain));
     dom.easyToneSlider.addEventListener('input', () => applyToneStep(Number(dom.easyToneSlider.value)));

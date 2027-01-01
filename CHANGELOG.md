@@ -9,8 +9,9 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 - The dashboard says when audio processing needs more than 80 % of its time for three seconds, so that the voice may
   drop out. With HQ AI on, one click changes to Eco DSP. Nothing changes by itself.
-- The Python packages are pinned to exact, hash-checked versions in `backend/requirements.lock`, so every installation
-  gets the versions that were tested. Python 3.15 and newer get the newest packages from `backend/requirements.txt`.
+- The Python packages are pinned to exact, hash-checked versions in `backend/requirements.lock`, so an installation
+  with Python 3.10 to 3.15 gets the versions that were tested. A newer Python gets the newest packages that
+  `backend/requirements.txt` allows.
 - CI installs the Windows driver, sends audio through it under Driver Verifier and removes it again. It also runs every
   week, to find new vulnerabilities and packages that break HushCore.
 - CI tests HQ AI together with a real VST3 reverb.

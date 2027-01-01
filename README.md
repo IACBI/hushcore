@@ -67,7 +67,7 @@ run.bat
 It does the following:
 
 1. Builds the dashboard into `backend\static`. This happens when that folder is missing or older than `frontend`, or when you pass `--rebuild`.
-2. Creates `venv`, or creates it again when its Python was removed, and installs the packages of `backend\requirements.lock`, the versions this release was tested with. They are installed again only when that file changes. With a Python newer than 3.14 it uses the newest packages that `backend\requirements.txt` allows.
+2. Creates `venv`, or creates it again when its Python was removed, and installs the packages of `backend\requirements.lock`, the versions this release was tested with. They are installed again only when that file changes. With a Python newer than 3.15 it uses the newest packages that `backend\requirements.txt` allows.
 3. Builds the native engine with `cargo` if Rust is installed and there is no engine binary yet, or only one from before HQ AI was part of it. Without Rust it continues with the Python engine.
 4. Starts the backend and opens `http://127.0.0.1:8000`.
 
@@ -147,9 +147,9 @@ npm test
 npm run dev
 ```
 
-`npm test` checks the themes' contrast and the visualizer. `npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
+`npm test` checks the themes' contrast, the visualizer and the load warning. `npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
 
-CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs both on its machines (the driver as x64) and sends audio through them, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10, 3.12 and 3.14. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
+CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs both on its machines (the driver as x64) and sends audio through them, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10, 3.12, 3.14 and 3.15. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
 
 ### License
 
@@ -215,7 +215,7 @@ run.bat
 Bu dosya şunları yapar:
 
 1. Paneli `backend\static` klasörüne derler. Bu, klasör yoksa, `frontend` klasöründen eskiyse ya da `--rebuild` verildiğinde yapılır.
-2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve paketleri `backend\requirements.lock` dosyasındaki sürümlerle yükler; bunlar bu sürümün test edildiği paketlerdir. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur. Python 3.14'ten yeniyse `backend\requirements.txt` dosyasının izin verdiği en yeni paketler kullanılır.
+2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve paketleri `backend\requirements.lock` dosyasındaki sürümlerle yükler; bunlar bu sürümün test edildiği paketlerdir. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur. Python 3.15'ten yeniyse `backend\requirements.txt` dosyasının izin verdiği en yeni paketler kullanılır.
 3. Rust kuruluysa ve motor ikilisi yoksa ya da HQ AI'ı içermeyen eski bir sürümse yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
 4. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
 
@@ -295,9 +295,9 @@ npm test
 npm run dev
 ```
 
-`npm test` temaların kontrastını ve görselleştiriciyi denetler. `npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
+`npm test` temaların kontrastını, görselleştiriciyi ve yük uyarısını denetler. `npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
 
-CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler, ikisini de kendi makinelerine kurup (sürücünün x64 sürümünü) içlerinden ses geçirir; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10, 3.12 ve 3.14'te çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
+CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler, ikisini de kendi makinelerine kurup (sürücünün x64 sürümünü) içlerinden ses geçirir; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10, 3.12, 3.14 ve 3.15'te çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
 
 ### Lisans
 
