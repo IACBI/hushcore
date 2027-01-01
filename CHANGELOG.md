@@ -9,8 +9,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 - **Short dropouts after starting** on Windows in shared mode. Some starts met the microphone's packets at the same
   moment as the output's requests, and for seconds every packet that came slightly late was replaced by silence although
-  the sound card still had 12 ms to play. Such a start now has at most a few gaps in its first 0.2 seconds, in the
-  simulation, and none after that, also when the clocks drift. Its latency can be up to 4 ms higher than before.
+  the sound card still had 12 ms to play. Such a start now has a short gap at its beginning instead, or a few when the
+  two devices work with different periods. Its latency can be up to 4 ms higher than before.
 - Outputs that hold no spare audio (exclusive mode, macOS, Linux) add latency already after the second dropout in the
   first two seconds, so a bad start no longer keeps dropping out.
 - `xruns` also counts when a shared Windows output ran out of audio because the engine answered too late.

@@ -293,7 +293,7 @@ fn a_device_with_slack_gaps_only_at_the_start() {
                 ..base("slack")
             }) {
                 assert_eq!((o.gaps, o.starved), (0, 0), "{case}: {o:?}");
-                assert!(o.start_gaps <= 3, "{case}: {o:?}");
+                assert!(o.start_gaps <= 1, "{case}: {o:?}");
                 assert!(o.max_latency_ms < 31.0, "{case}: {o:?}");
                 // Only drift needs samples held or skipped all the time, and only in its own direction.
                 assert!(o.drops_per_s.min(o.repeats_per_s) < 0.2, "{case}: {o:?}");

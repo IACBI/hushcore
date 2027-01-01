@@ -70,11 +70,12 @@ DeepFilterNet 3 stays.
 | 5 × 9 s, HQ AI | 65.0 ms | 5.9 % / 9.1 % | 0 in four runs, 30 in one |
 | 8 s exclusive mode (3.33 ms periods), Eco DSP | 15.3 ms | 0.7 % / 0.9 % | 0 |
 | 8 s exclusive mode, HQ AI | 50.0 ms | 6.0 % / 8.7 % | 0 |
-| 48 × 1.6 s, Eco DSP and HQ AI in turn, unreleased | – | – | 0; the device's buffer never ran empty |
-| 3 × 4 s, Eco DSP, unreleased | 30.3 ms in two runs, 38.4 ms in one | 0.4 % / 0.6 % | 0 in two runs, 1 in one |
-| 3 × 4 s, HQ AI, unreleased | 64.9 ms | 5.4 % / 8.8 % | 0 |
-| 3 × 4 s exclusive mode (3 ms periods), Eco DSP, unreleased | 15.1 ms | 0.5 % / 0.7 % | 3 to 5 |
-| 3 × 4 s exclusive mode, HQ AI, unreleased | 49.9 ms | 5.4 % / 7.8 % | 2 to 5 |
+| 24 × 1.6 s, Eco DSP and HQ AI in turn, unreleased | – | – | 0 |
+| 32 × 1.6 s with tracing while other programs were compiling, unreleased | – | – | 0 in 30 runs, 1 in two |
+| 3 × 4 s, Eco DSP, unreleased | 30.3 ms | 0.5 % / 0.6 % | 0 |
+| 3 × 4 s, HQ AI, unreleased | 64.9 ms in two runs, 71.6 ms in one | 5.5 % / 6.9 % | 0 |
+| 3 × 4 s exclusive mode (3 ms periods), Eco DSP, unreleased | 15.3 ms | 0.7 % / 0.9 % | 4 to 5 |
+| 3 × 4 s exclusive mode, HQ AI, unreleased | 49.8 ms | 5.8 % / 9.8 % | 2 to 3 |
 
 Runs marked *before the fill fix* reported the ring fill before the render callback's take, which
 counted the frames just handed to the device twice; the estimate now uses the time-average queue
@@ -83,10 +84,11 @@ start phase (where the render instant falls between capture packets) decides whe
 first seconds, as in the two runs with xruns above, and moves the result by up to
 half a capture packet; the smoothed-margin trim keeps that bound, where the old policy allowed a
 full packet. The unreleased engine lets the device play from its own buffer when a packet is late (see the ring policy
-in [ARCHITECTURE.md](ARCHITECTURE.md)). An unlucky start then has a gap at its very beginning, as in one of
-the unreleased Eco DSP runs, instead of many in the first seconds, and keeps up to 8.6 ms more latency than a lucky one.
+in [ARCHITECTURE.md](ARCHITECTURE.md)). An unlucky start then has a gap in its first 0.2 seconds, as in the two traced runs,
+instead of many in the first seconds. Where a start falls still decides its latency, as in the longer HQ AI runs.
 
-The xruns of exclusive mode are 0.1 to 1.5 ms long. In 8 traced starts all of them were in the first 0.32 seconds.
+The xruns of exclusive mode are short and not new: 12 runs of 4 s each, taken in turn, had 2.8 underruns with 1.5 ms of
+silence in total per run, against 3.2 and 1.6 ms for version 0.1.0.
 
 The running estimate is capture period + render period + ring fill + the DSP chain's look-ahead
 (255 samples, 5.3 ms at 48 kHz, for the STFT of Eco DSP; 1920 samples, 40 ms, for HQ AI with 10 ms packets); the start-up figure in `started` leaves out the
@@ -137,6 +139,7 @@ noted, 10 simulated minutes (60 s for the 1 % cases):
 
 Before the margin-based policy, 300 ppm fast produced an underrun about every 33 s, and capture
 3 ms with render 10 ms underran 19,885 times in 10 minutes. The table is for an output without slack. With the slack of
-a shared Windows stream there are up to 3 gaps in the first 0.3 seconds and none after that, at any start phase, with drift
-up to 300 ppm, jitter up to 6 ms and callbacks up to 5 ms late (`a_device_with_slack_gaps_only_at_the_start`). One-sample slew corrects up to 0.2 %
-of drift; devices that are 1 % off stay bounded but audibly glitch.
+a shared Windows stream with 10 ms periods there is at most one gap in the first 0.3 seconds and none after that, at any
+start phase, with drift up to 300 ppm, jitter up to 6 ms and callbacks up to 5 ms late
+(`a_device_with_slack_gaps_only_at_the_start`). A wider sweep of 10 ms with 2.67 or 3 ms periods, 1,200 starts for each pair,
+had up to 8 gaps in the first 0.3 seconds and the last one at 0.48 seconds. One-sample slew corrects up to 0.2 % of drift; devices that are 1 % off stay bounded but audibly glitch.

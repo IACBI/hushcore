@@ -129,10 +129,10 @@ Every decision uses the **margin**: frames queued beyond what the render callbac
 - **Late packet:** margin < 0, but the device still holds audio beyond its next period (its *slack*, 11 ms of the
   22 ms buffer of a usual shared WASAPI stream) → hand over what is there and catch up at the next callback. When
   packets stay late because the clocks drift, one sample is held per callback until the slack can take the next one.
-  Until the device's buffer is full again, the render thread may answer only about 2 ms late instead of 12 ms.
-- **Start:** the slack is not used in the first 0.2 seconds. A stream whose callbacks come together with the capture
-  packets gets the margin it needs from one gap at the very start; winning it back from the slack would take seconds
-  of held samples.
+  Until the device's buffer is full again, the render thread has about one period less time to answer.
+- **Start, lost packets:** the slack is not used in the first 0.2 seconds, nor for 0.2 seconds after an underrun, and
+  no sample is skipped then. A stream whose callbacks come together with the capture packets gets the margin it needs
+  from a gap at once; winning it back from the slack would take seconds of held samples.
 - **Underrun:** margin < 0 and no slack left → play what is there, hold the last sample one frame, pad silence. A
   shared device whose buffer is empty at the callback counts as an underrun too.
 - **Slow capture clock:** margin below the adaptive cushion → hold one sample (stretch by one frame).
@@ -145,9 +145,9 @@ Every decision uses the **margin**: frames queued beyond what the render callbac
   frames down to `target`.
 - **Adaptive cushion:** two free-running clocks make the render instant cross capture packets; each
   crossing costs one packet of margin. The cushion starts at 0 and grows by half a capture packet
-  per underrun after a 2-second warm-up, capped at one packet: at most two glitches per
-  session on drifting hardware without slack, and no added latency on same-clock hardware that does not stall. During the
-  warm-up it grows from the second gap on: one is a stall, more come from an unlucky start.
+  per underrun after a 2-second warm-up, capped at one packet: at most two glitches after
+  those 2 seconds on drifting hardware without slack. During the warm-up it grows from the second gap on: one is a
+  stall, more come from an unlucky start. Same-clock hardware gets no added latency unless jitter causes that second gap.
 
 One-sample slew corrects up to 0.2 % of drift. `engine/tests/stress_core.rs` holds the policy to
 this over ten simulated minutes (see [BENCHMARKS.md](BENCHMARKS.md)).

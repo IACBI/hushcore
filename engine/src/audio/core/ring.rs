@@ -139,8 +139,8 @@ pub fn plan_render(available: usize, wanted: usize, bounds: RingBounds, control:
 /// Adaptive minimum margin. Two free-running clocks drift; each time the render instant crosses a
 /// capture packet the margin seen at render time drops by one packet. Holding a cushion of one
 /// packet makes those crossings glitch-free, but costs latency, so the cushion starts at zero and
-/// grows half a packet per underrun after warm-up: a drifting pair glitches at most twice per
-/// session, and same-clock systems never pay for it.
+/// grows half a packet per underrun after warm-up: a drifting pair glitches at most twice after that,
+/// and same-clock systems pay for it only when jitter carries packets past the callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cushion {
     pub frames: usize,
@@ -163,7 +163,7 @@ impl Cushion {
         Self { frames: 0, rendered: 0, early_gaps: 0, in_gap: false }
     }
 
-    pub fn starting(&self) -> bool {
+    fn starting(&self) -> bool {
         self.rendered < START_FRAMES
     }
 
