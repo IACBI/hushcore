@@ -67,7 +67,7 @@ run.bat
 It does the following:
 
 1. Builds the dashboard into `backend\static`. This happens when that folder is missing or older than `frontend`, or when you pass `--rebuild`.
-2. Creates `venv`, or creates it again when its Python was removed, and installs `backend\requirements.txt`. Packages are installed again only when that file changes.
+2. Creates `venv`, or creates it again when its Python was removed, and installs the packages of `backend\requirements.lock`, the versions this release was tested with. They are installed again only when that file changes. With a Python newer than 3.14 it uses the newest packages that `backend\requirements.txt` allows.
 3. Builds the native engine with `cargo` if Rust is installed and there is no engine binary yet, or only one from before HQ AI was part of it. Without Rust it continues with the Python engine.
 4. Starts the backend and opens `http://127.0.0.1:8000`.
 
@@ -112,7 +112,7 @@ If a device disappears while the engine runs, the dashboard shows **Reconnecting
 
 **VST3.** In the **VST3** tab of the Advanced view, enter the path to a `.vst3` file or bundle folder, click **Load**, turn the plugin on and use **Open plugin editor**. If a plugin fails, HushCore bypasses it until its path changes or it is disabled. Files that contain several plugins are not supported.
 
-**Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the latency of the audio streams, HQ AI and the VST3 plugin) and CPU load as a share of that frame's time budget. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
+**Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the latency of the audio streams, HQ AI and the VST3 plugin) and CPU load as a share of that frame's time budget. When the load stays above 80 % for three seconds, a notice says that your voice may drop out and, with HQ AI on, offers Eco DSP. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
 
 **Tray icon.** Right-click the HushCore icon in the notification area to open the dashboard, start or stop the audio engine, or exit.
 
@@ -149,7 +149,7 @@ npm run dev
 
 `npm test` checks the themes' contrast and the visualizer. `npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
 
-CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs the plug-in and runs the loopback test on a macOS runner, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10 and 3.12. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
+CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs both on its machines (the driver as x64) and sends audio through them, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10, 3.12 and 3.14. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
 
 ### License
 
@@ -215,7 +215,7 @@ run.bat
 Bu dosya şunları yapar:
 
 1. Paneli `backend\static` klasörüne derler. Bu, klasör yoksa, `frontend` klasöründen eskiyse ya da `--rebuild` verildiğinde yapılır.
-2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve `backend\requirements.txt` dosyasını yükler. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur.
+2. `venv` sanal ortamını oluşturur, bağlı olduğu Python kaldırılmışsa yeniden kurar ve paketleri `backend\requirements.lock` dosyasındaki sürümlerle yükler; bunlar bu sürümün test edildiği paketlerdir. Paketler yalnızca bu dosya değiştiğinde yeniden kurulur. Python 3.14'ten yeniyse `backend\requirements.txt` dosyasının izin verdiği en yeni paketler kullanılır.
 3. Rust kuruluysa ve motor ikilisi yoksa ya da HQ AI'ı içermeyen eski bir sürümse yerel motoru `cargo` ile derler. Rust yoksa Python motoruyla devam eder.
 4. Backend'i başlatır ve `http://127.0.0.1:8000` adresini açar.
 
@@ -260,7 +260,7 @@ Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio dev
 
 **VST3.** Advanced görünümünün **VST3** sekmesinde bir `.vst3` dosyasının ya da paket klasörünün yolunu girin, **Load** düğmesine tıklayın, eklentiyi açın ve **Open plugin editor** ile eklentinin editörünü açın. Eklenti hata verirse, yolu değişene ya da eklenti devre dışı bırakılana kadar atlanır. İçinde birden çok eklenti olan dosyalar desteklenmez.
 
-**Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışlarının, HQ AI'ın ve VST3 eklentisinin gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
+**Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışlarının, HQ AI'ın ve VST3 eklentisinin gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Yük üç saniye boyunca %80'in üstünde kalırsa bir uyarı, sesinizin kesilebileceğini söyler; HQ AI açıksa Eco DSP'ye geçmeyi önerir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
 
 **Tepsi simgesi.** Bildirim alanındaki HushCore simgesine sağ tıklayarak paneli açabilir, ses motorunu başlatabilir ya da durdurabilir veya uygulamadan çıkabilirsiniz.
 
@@ -297,7 +297,7 @@ npm run dev
 
 `npm test` temaların kontrastını ve görselleştiriciyi denetler. `npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
 
-CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler; eklentiyi bir macOS makinesine kurup geri döngü testini çalıştırır; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10 ile 3.12'de çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
+CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler, ikisini de kendi makinelerine kurup (sürücünün x64 sürümünü) içlerinden ses geçirir; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10, 3.12 ve 3.14'te çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
 
 ### Lisans
 
