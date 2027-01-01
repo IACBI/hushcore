@@ -70,12 +70,12 @@ DeepFilterNet 3 stays.
 | 5 × 9 s, HQ AI | 65.0 ms | 5.9 % / 9.1 % | 0 in four runs, 30 in one |
 | 8 s exclusive mode (3.33 ms periods), Eco DSP | 15.3 ms | 0.7 % / 0.9 % | 0 |
 | 8 s exclusive mode, HQ AI | 50.0 ms | 6.0 % / 8.7 % | 0 |
-| 24 × 1.6 s, Eco DSP and HQ AI in turn, unreleased | – | – | 0 |
-| 32 × 1.6 s with tracing while other programs were compiling, unreleased | – | – | 0 in 30 runs, 1 in two |
-| 3 × 4 s, Eco DSP, unreleased | 30.3 ms | 0.5 % / 0.6 % | 0 |
-| 3 × 4 s, HQ AI, unreleased | 64.9 ms in two runs, 71.6 ms in one | 5.5 % / 6.9 % | 0 |
-| 3 × 4 s exclusive mode (3 ms periods), Eco DSP, unreleased | 15.3 ms | 0.7 % / 0.9 % | 4 to 5 |
-| 3 × 4 s exclusive mode, HQ AI, unreleased | 49.8 ms | 5.8 % / 9.8 % | 2 to 3 |
+| 24 × 1.6 s, Eco DSP and HQ AI in turn, 0.1.1 | – | – | 0 |
+| 32 × 1.6 s with tracing while other programs were compiling, 0.1.1 | – | – | 0 in 30 runs, 1 in two |
+| 3 × 4 s, Eco DSP, 0.1.1 | 30.3 ms | 0.5 % / 0.6 % | 0 |
+| 3 × 4 s, HQ AI, 0.1.1 | 64.9 ms in two runs, 71.6 ms in one | 5.5 % / 6.9 % | 0 |
+| 3 × 4 s exclusive mode (3 ms periods), Eco DSP, 0.1.1 | 15.3 ms | 0.7 % / 0.9 % | 4 to 5 |
+| 3 × 4 s exclusive mode, HQ AI, 0.1.1 | 49.8 ms | 5.8 % / 9.8 % | 2 to 3 |
 
 Runs marked *before the fill fix* reported the ring fill before the render callback's take, which
 counted the frames just handed to the device twice; the estimate now uses the time-average queue
@@ -83,7 +83,7 @@ depth (the midpoint before and after each callback), about half a render period 
 start phase (where the render instant falls between capture packets) decides whether the ring runs dry in the
 first seconds, as in the two runs with xruns above, and moves the result by up to
 half a capture packet; the smoothed-margin trim keeps that bound, where the old policy allowed a
-full packet. The unreleased engine lets the device play from its own buffer when a packet is late (see the ring policy
+full packet. Since 0.1.1 the engine lets the device play from its own buffer when a packet is late (see the ring policy
 in [ARCHITECTURE.md](ARCHITECTURE.md)). An unlucky start then has a gap in its first 0.2 seconds, as in the two traced runs,
 instead of many in the first seconds. Where a start falls still decides its latency, as in the longer HQ AI runs.
 
