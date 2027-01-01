@@ -6,8 +6,23 @@ use std::sync::Arc;
 
 use rtrb::Consumer;
 
-use super::ring::{plan_render, smooth, Control, Cushion, RingBounds};
+use super::ring::{plan_render, smooth, Control, Cushion, RenderPlan, RingBounds, START_FRAMES};
 use super::state::Shared;
+
+/// What `RingRenderer::play` is going to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Planned {
+    plan: RenderPlan,
+    queued: usize,
+    underrun: bool,
+}
+
+impl Planned {
+    /// Frames to hand to the device. Without slack this is all that the device wanted.
+    pub fn frames(&self) -> usize {
+        self.plan.frames()
+    }
+}
 
 pub struct RingRenderer {
     consumer: Consumer<f32>,
@@ -17,13 +32,15 @@ pub struct RingRenderer {
     bounds: RingBounds,
     cushion: Cushion,
     smoothed_margin: Option<f32>,
+    /// Frames rendered since the start or since the ring last ran dry.
+    since_gap: usize,
     fill_frames: f32,
 }
 
 impl RingRenderer {
     /// `muted` applies to the main output only (selftest); the monitor is never muted.
     pub fn new(consumer: Consumer<f32>, shared: Arc<Shared>, is_main: bool, muted: bool, bounds: RingBounds) -> Self {
-        Self { consumer, shared, is_main, muted: muted && is_main, bounds, cushion: Cushion::new(), smoothed_margin: None, fill_frames: 0.0 }
+        Self { consumer, shared, is_main, muted: muted && is_main, bounds, cushion: Cushion::new(), smoothed_margin: None, since_gap: 0, fill_frames: 0.0 }
     }
 
     /// Drops everything queued. The monitor calls this before it starts: older audio is stale.
@@ -40,13 +57,20 @@ impl RingRenderer {
         self.consumer
     }
 
-    /// Produces `wanted` frames. Audio goes out through `write(offset, samples)` in order, starting at
-    /// offset 0; the return value is how many frames were written. The caller fills the rest of the
-    /// device buffer (frames `written..wanted`) with silence.
-    pub fn render(&mut self, wanted: usize, mut write: impl FnMut(usize, &[f32])) -> usize {
+    /// Produces `wanted` frames for a device without slack. Audio goes out through `write(offset, samples)` in
+    /// order, starting at offset 0; the return value is how many frames were written. The caller fills the rest of
+    /// the device buffer (frames `written..wanted`) with silence.
+    pub fn render(&mut self, wanted: usize, write: impl FnMut(usize, &[f32])) -> usize {
         if wanted == 0 {
             return 0;
         }
+        let planned = self.plan(wanted, false);
+        self.play(planned, write)
+    }
+
+    /// Decides what to do in a callback with room for `wanted` frames. `ran_dry` says that the device had nothing
+    /// left to play. Every plan must be passed on to `play`.
+    pub fn plan(&mut self, wanted: usize, ran_dry: bool) -> Planned {
         let queued = self.consumer.slots();
         let margin = queued as f32 - wanted as f32;
         let smoothed = match self.smoothed_margin {
@@ -54,9 +78,25 @@ impl RingRenderer {
             None => margin,
         };
         self.smoothed_margin = Some(smoothed);
-        let control = Control { cushion: self.cushion.frames, smoothed_margin: smoothed };
-        let plan = plan_render(queued, wanted, self.bounds, control);
-        self.cushion.observe(&plan, self.bounds);
+        let mut control = Control { cushion: self.cushion.frames, smoothed_margin: smoothed };
+        let mut bounds = self.bounds;
+        // A stream that starts together with the capture packets, or that lost some of them, gets its margin from
+        // a gap in the ring. With the slack it would win it back with held samples for seconds, and skipping
+        // samples would take it away again.
+        if self.since_gap < START_FRAMES {
+            bounds.slack = 0;
+            control.smoothed_margin = smoothed.min(bounds.high(control.cushion) as f32);
+        }
+        let plan = plan_render(queued, wanted, bounds, control);
+        self.since_gap = if plan.underrun() { 0 } else { self.since_gap.saturating_add(plan.frames()) };
+        let underrun = plan.underrun() || ran_dry;
+        self.cushion.observe(&plan, underrun, self.bounds);
+        Planned { plan, queued, underrun }
+    }
+
+    /// Carries out a plan: like `render`, but the caller fills only up to `Planned::frames`.
+    pub fn play(&mut self, planned: Planned, mut write: impl FnMut(usize, &[f32])) -> usize {
+        let Planned { plan, queued, underrun } = planned;
         let counts = &self.shared.counts;
         if self.is_main {
             counts.render_callbacks.fetch_add(1, Relaxed);
@@ -80,7 +120,7 @@ impl RingRenderer {
             if plan.repeat > 0 {
                 counts.slew_repeats.fetch_add(1, Relaxed);
             }
-            if plan.underrun() {
+            if underrun {
                 counts.underruns.fetch_add(1, Relaxed);
             }
             counts.rendered_frames.fetch_add(plan.take as u64, Relaxed);
@@ -170,6 +210,77 @@ mod tests {
         assert_eq!(out[200], 199.0);
         assert_eq!(shared.counts.underruns.load(Relaxed), 1);
         assert_eq!(shared.counts.slew_repeats.load(Relaxed), 1);
+    }
+
+    /// A renderer with slack after its first second, and the producer of its empty ring.
+    fn running_with_slack() -> (rtrb::Producer<f32>, RingRenderer, Arc<Shared>) {
+        let (mut p, c) = RingBuffer::new(8192);
+        let shared = Arc::new(Shared::new(false));
+        let mut r = RingRenderer::new(c, shared.clone(), true, false, RingBounds::new(0, 480).with_slack(546));
+        for _ in 0..100 {
+            push(&mut p, 480);
+            assert_eq!(r.render(480, |_, _| {}), 480);
+        }
+        (p, r, shared)
+    }
+
+    fn push(p: &mut rtrb::Producer<f32>, frames: usize) {
+        for _ in 0..frames {
+            p.push(0.5).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_device_with_slack_gets_less_instead_of_silence() {
+        let (mut p, mut r, shared) = running_with_slack();
+        let late = r.plan(480, false);
+        assert_eq!(late.frames(), 0);
+        assert_eq!(r.play(late, |_, _| panic!("nothing is queued")), 0);
+        push(&mut p, 960);
+        let next = r.plan(960, false);
+        assert_eq!(next.frames(), 960);
+        assert_eq!(r.play(next, |_, _| {}), 960);
+        assert_eq!(shared.counts.underruns.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_device_that_ran_dry_is_an_underrun() {
+        let (mut p, mut r, shared) = running_with_slack();
+        push(&mut p, 480);
+        let planned = r.plan(480, true);
+        assert_eq!(planned.frames(), 480);
+        r.play(planned, |_, _| {});
+        assert_eq!(shared.counts.underruns.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn the_slack_is_left_alone_at_the_start() {
+        let (mut p, c) = RingBuffer::new(8192);
+        let shared = Arc::new(Shared::new(false));
+        let mut r = RingRenderer::new(c, shared.clone(), true, false, RingBounds::new(0, 480).with_slack(546));
+        push(&mut p, 1);
+        let first = r.plan(480, false);
+        assert_eq!(first.frames(), 480);
+        r.play(first, |_, _| {});
+        assert_eq!(shared.counts.underruns.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn lost_packets_do_not_lead_to_seconds_of_held_samples() {
+        let (mut p, mut r, shared) = running_with_slack();
+        let mut device = 1056;
+        for i in 0..1000 {
+            if !(50..52).contains(&i) {
+                push(&mut p, 480);
+            }
+            device -= 480;
+            let planned = r.plan(1056 - device, device == 0);
+            device += planned.frames();
+            r.play(planned, |_, _| {});
+        }
+        assert_eq!(device, 1056);
+        assert!(shared.counts.slew_repeats.load(Relaxed) < 10);
+        assert!(shared.counts.underruns.load(Relaxed) <= 2);
     }
 
     #[test]

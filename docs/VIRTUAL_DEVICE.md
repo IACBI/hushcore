@@ -63,8 +63,8 @@ platform.
   (250 ms up to 2 s) until they come back or you stop it. The dashboard shows *Reconnecting to the audio device...*
 - **Clock drift.** The physical microphone and HushCore Sink run on different clocks. The engine
   corrects drift one sample at a time and, if the clocks drift apart, grows its safety margin by
-  half a capture packet per glitch (at most two glitches per session). Same-clock setups keep the
-  minimum latency.
+  half a capture packet per glitch, up to one packet. In Windows shared mode the output's own buffer covers this
+  without a glitch. Same-clock setups keep the minimum latency.
 
 ## Known limitations
 

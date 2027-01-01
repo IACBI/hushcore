@@ -14,7 +14,7 @@ use super::com::{buffer_slice, is_alive, ComInit, EventStall, MmcssGuard, MtaPay
 use super::format::{write_mono, StreamFormat};
 use super::clients::SILENT_FLAG;
 use crate::audio::core::ring::RingBounds;
-use crate::audio::core::{spawn_with, RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
+use crate::audio::core::{ms_to_frames, spawn_with, RingRenderer, Shared, FAIL_MONITOR, FAIL_RENDER};
 
 pub struct RenderJob {
     pub opened: Opened,
@@ -54,7 +54,10 @@ fn run(job: RenderJob) -> Consumer<f32> {
         }
     };
 
-    let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds);
+    let exclusive = opened.init == InitKind::Exclusive;
+    let period = ms_to_frames(opened.period_ms, opened.format.sample_rate);
+    let slack = if exclusive { 0 } else { slack(opened.buffer_frames as usize, period) };
+    let mut ring = RingRenderer::new(consumer, shared.clone(), is_main, muted, bounds.with_slack(slack));
     if !is_main {
         // Audio queued before the monitor was enabled is stale; drop it before playing anything.
         ring.drop_stale();
@@ -66,7 +69,8 @@ fn run(job: RenderJob) -> Consumer<f32> {
         ring,
         format: opened.format,
         buffer_frames: opened.buffer_frames,
-        exclusive: opened.init == InitKind::Exclusive,
+        exclusive,
+        has_slack: slack > 0,
     };
 
     // Event-driven render streams must hold data before Start; one full buffer of silence does that.
@@ -121,6 +125,12 @@ fn run(job: RenderJob) -> Consumer<f32> {
     renderer.into_consumer()
 }
 
+/// A shared stream plays one period between two events, and its buffer is longer than that. The rest is slack,
+/// less a small reserve for a rate conversion that takes a few frames more and for a thread that wakes up late.
+fn slack(buffer_frames: usize, period: usize) -> usize {
+    buffer_frames.saturating_sub(period + period / 16)
+}
+
 struct Renderer {
     client: IAudioClient,
     service: IAudioRenderClient,
@@ -128,6 +138,8 @@ struct Renderer {
     format: StreamFormat,
     buffer_frames: u32,
     exclusive: bool,
+    /// On time, a stream with slack always has something left to play.
+    has_slack: bool,
 }
 
 impl Renderer {
@@ -149,7 +161,8 @@ impl Renderer {
         unsafe { self.service.ReleaseBuffer(frames, SILENT_FLAG) }.map_err(|e| e.to_string())
     }
 
-    /// One event callback: fill the free part of the device buffer and release it. `Err` means the device is gone.
+    /// One event callback: fill the free part of the device buffer, or as much of it as there is audio while the
+    /// slack lasts. `Err` means the device is gone.
     fn tick(&mut self) -> std::result::Result<(), ()> {
         // Exclusive streams are event-driven on whole buffers: each event frees one full period, and
         // GetCurrentPadding reports the occupied buffer, not free space, so it is only used in shared mode.
@@ -164,18 +177,36 @@ impl Renderer {
             return Ok(());
         }
 
+        let planned = self.ring.plan(wanted, self.has_slack && padding == 0);
+        let frames = planned.frames();
+        if frames == 0 {
+            self.ring.play(planned, |_, _| {});
+            return Ok(());
+        }
         let format = self.format;
         let frame_bytes = format.frame_bytes();
-        // SAFETY: the padding query says `wanted` frames are free; the slice ends at ReleaseBuffer below.
-        let ptr = unsafe { self.service.GetBuffer(wanted as u32) }.map_err(|_| ())?;
-        let dst = unsafe { buffer_slice(ptr, wanted * frame_bytes) }.ok_or(())?;
-        let written = self.ring.render(wanted, |offset, samples| {
+        // SAFETY: the padding query says `wanted` frames are free, and a plan never has more than that; the slice
+        // ends at ReleaseBuffer below.
+        let ptr = unsafe { self.service.GetBuffer(frames as u32) }.map_err(|_| ())?;
+        let dst = unsafe { buffer_slice(ptr, frames * frame_bytes) }.ok_or(())?;
+        let written = self.ring.play(planned, |offset, samples| {
             write_mono(&mut dst[offset * frame_bytes..(offset + samples.len()) * frame_bytes], samples, &format);
         });
         dst[written * frame_bytes..].fill(0);
 
         let flags = if written == 0 { SILENT_FLAG } else { 0 };
         // SAFETY: releases exactly the frames obtained from GetBuffer above.
-        unsafe { self.service.ReleaseBuffer(wanted as u32, flags) }.map_err(|_| ())
+        unsafe { self.service.ReleaseBuffer(frames as u32, flags) }.map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slack_leaves_a_period_and_a_reserve_in_the_buffer() {
+        assert_eq!(slack(1056, 480), 546);
+        assert_eq!(slack(480, 480), 0);
     }
 }
