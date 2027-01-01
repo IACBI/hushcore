@@ -651,14 +651,14 @@ input[type="range"]:active::-webkit-slider-thumb {
     color: var(--ok);
 }
 
-.gain-review {
+.notice-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem 0.75rem;
 }
 
-.gain-review p {
+.notice-row p {
     flex: 1 1 22rem;
 }
 

@@ -2,6 +2,7 @@
    connection.js talks to the backend, visualizer.js draws the live signal. */
 
 import { api, connect, sendSetting, settingsSettled } from './connection.js';
+import { createOverloadWatch } from './overload.js';
 import { createVisualizer, meterPosition } from './visualizer.js';
 
 const SETTING_SEND_INTERVAL_MS = 50; // caps slider traffic at about 20 messages/s per control
@@ -118,6 +119,7 @@ const EFFECT_TABS = {
     'fx-vst': (s) => s.vst_enabled,
 };
 
+const overloadWatch = createOverloadWatch();
 const visualizer = createVisualizer({
     canvas: $('visualizer-canvas'),
     inputFill: $('input-meter-fill'),
@@ -586,6 +588,7 @@ function onMetrics(m) {
     dom.clipIndicator.hidden = !m.clipping; // the backend holds it long enough to be seen
     renderMeterText(running, level(m.input_rms), level(m.output_rms), Boolean(m.clipping));
     renderReadout(m, running);
+    renderOverload(overloadWatch(m.cpu_load, running, performance.now()));
     announceEvents(m);
 
     if (!before || before.engine !== m.engine) {
@@ -654,6 +657,17 @@ function renderReadout(m, running) {
     dom.bufferSizeSelect.disabled = native;
 }
 
+function renderOverload(overloaded) {
+    const hqAi = hqAiActive();
+    if (overloaded) {
+        setText($('overload-text'), hqAi
+            ? 'HQ AI uses almost all the time this computer has for it, so your voice may drop out. Eco DSP needs far less.'
+            : 'Audio processing uses almost all the time this computer has for it, so your voice may drop out. Close other programs or turn off a VST3 plugin.');
+        $('overload-eco').hidden = !hqAi;
+    }
+    $('overload').hidden = !overloaded;
+}
+
 function announceEvents(m) {
     const notice = typeof m.engine_notice === 'string' && m.engine_notice ? m.engine_notice : null;
     if (notice !== shownNotice) {
@@ -691,6 +705,7 @@ function onConnectionState(state) {
     renderGateState(false, false);
     setText(dom.gateText, 'No live signal');
     dom.clipIndicator.hidden = true;
+    renderOverload(overloadWatch(NaN, false, 0));
     renderNoiseInfo();
 }
 
@@ -1032,6 +1047,7 @@ function setupControls() {
 
     for (const c of CHECK_CONTROLS) c.el.addEventListener('change', () => changeSetting(c.key, c.el.checked));
     for (const c of RANGE_CONTROLS) bindRange(c);
+    $('overload-eco').addEventListener('click', () => setNSMode('eco'));
     $('gain-review-raise').addEventListener('click', () => answerGainReview(formerGain()));
     $('gain-review-keep').addEventListener('click', () => answerGainReview(settings.input_gain));
     dom.easyToneSlider.addEventListener('input', () => applyToneStep(Number(dom.easyToneSlider.value)));
