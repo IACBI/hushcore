@@ -1051,7 +1051,8 @@ function setupControls() {
     for (const c of RANGE_CONTROLS) bindRange(c);
     $('overload-eco').addEventListener('click', () => {
         setNSMode('eco');
-        NS_BUTTONS.eco.focus();
+        // This button disappears, so the keyboard goes on at the noise control of the view that is shown.
+        [NS_BUTTONS.eco, $('easy-ns-slider')].find((control) => control.offsetParent)?.focus();
     });
     $('gain-review-raise').addEventListener('click', () => answerGainReview(formerGain()));
     $('gain-review-keep').addEventListener('click', () => answerGainReview(settings.input_gain));
