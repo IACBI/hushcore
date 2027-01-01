@@ -55,7 +55,7 @@ platform.
   feed its own output back).
 - **Latency.** The virtual device adds one or two of its own periods (Windows: the WASAPI engine
   period, about 10 ms; macOS: two IO buffers; Linux: the PipeWire quantum).
-- **Formats.** Windows: 48 kHz stereo float, fixed (Windows converts for apps). macOS: 44.1 or
+- **Formats.** Windows: 48 kHz stereo, 32-bit PCM, fixed (Windows converts for apps). macOS: 44.1 or
   48 kHz stereo float; both HushCore devices switch rate together. Linux: whatever the server
   negotiates.
 - **Device loss.** If the physical microphone or the sink disappears (unplug, rate change, sleep,
