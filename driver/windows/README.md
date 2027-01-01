@@ -206,7 +206,8 @@ The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 5. Turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`) and installs the x64 package.
 6. Runs `tests\loopback_test.py`: a tone per channel goes into HushCore Sink in shared and exclusive mode, and the
    recording of HushCore Microphone must hold these tones at the same level, without a gap and with nothing else.
-   The streams are also opened and closed 40 times.
+   The streams are also opened and closed 40 times. It also prints how late Windows called it and, for a slip, how far
+   the audio moved; these lines decide nothing.
 7. Uninstalls the driver, installs it again and uninstalls it, and checks that no device is left.
 
 The `driver-rings` job compiles and runs `tests/ring_test.cpp` on Linux.

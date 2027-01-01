@@ -3,6 +3,9 @@
 Needs Windows with the driver installed, and the packages sounddevice and numpy. It never opens any other device.
 Exit status: 0 all checks passed, 1 a check failed, 2 the endpoints are missing. Windows must let programs use the
 microphone: when it refuses, it also plays a sound, which would arrive here.
+
+The timing lines decide nothing. They help to tell a machine that stood still from a fault in the driver: when it stood
+still, this program's own sleep is late at the time of the slip as well.
 """
 import sys
 import time
@@ -15,6 +18,7 @@ TONES = (440.0, 1000.0)  # left, right: swapped or mixed channels show up
 AMPLITUDE = 0.25
 SECONDS = 10.0
 REOPENS = 40
+BLOCK = RATE // 100
 failures = []
 
 
@@ -32,15 +36,32 @@ def find(name, kind):
     return None
 
 
+class Calls:
+    """When something ran, to find the longest wait between two runs."""
+
+    def __init__(self):
+        self.times = []
+
+    def add(self):
+        self.times.append(time.perf_counter())
+
+    def longest(self, start, end):
+        """The longest wait in ms that ended between start and end."""
+        times = np.array(self.times)
+        waits = np.diff(times)[(times[1:] >= start) & (times[1:] <= end)]
+        return waits.max(initial=0) * 1000
+
+
 class Player:
     """Continuous tones, so that every jump in the recording comes from the way there."""
 
     def __init__(self, device, extra=None):
-        self.frame, self.flags = 0, 0
+        self.frame, self.flags, self.calls = 0, 0, Calls()
         self.stream = sd.OutputStream(device=device, samplerate=RATE, channels=2, dtype="float32",
                                       extra_settings=extra, callback=self.fill)
 
     def fill(self, out, frames, _time, status):
+        self.calls.add()
         self.flags += bool(status)
         t = (self.frame + np.arange(frames)) / RATE
         for channel, tone in enumerate(TONES):
@@ -48,30 +69,66 @@ class Player:
         self.frame += frames
 
 
-def record(device, seconds, extra=None):
-    blocks, flags = [], []
-    with sd.InputStream(device=device, samplerate=RATE, channels=2, dtype="float32", extra_settings=extra,
-                        callback=lambda data, _n, _t, status: (blocks.append(data.copy()), status and flags.append(status))):
-        time.sleep(seconds)
-    return (np.concatenate(blocks) if blocks else np.zeros((0, 2), "float32")), len(flags)
+class Recording:
+    def __init__(self, device, seconds, extra=None):
+        self.blocks, self.flags, self.calls, self.sleeps = [], 0, Calls(), Calls()
+        with sd.InputStream(device=device, samplerate=RATE, channels=2, dtype="float32", extra_settings=extra,
+                            callback=self.take):
+            self.start = time.perf_counter()
+            while time.perf_counter() < self.start + seconds:
+                self.sleeps.add()
+                time.sleep(0.002)
+            self.sleeps.add()
+        self.sound = np.concatenate(self.blocks) if self.blocks else np.zeros((0, 2), "float32")
+
+    def take(self, data, _frames, _time, status):
+        self.calls.add()
+        self.flags += bool(status)
+        self.blocks.append(data.copy())
+
+    def arrived(self, frame):
+        """Seconds from the start until this frame reached the program."""
+        block = np.searchsorted(np.cumsum([len(b) for b in self.blocks]), frame, side="right")
+        return self.calls.times[block] - self.start
+
+
+def phases(signal, tone):
+    """Phase against a steady tone, for every block of 10 ms."""
+    blocks = signal[: len(signal) // BLOCK * BLOCK].reshape(-1, BLOCK)
+    carrier = np.exp(-2j * np.pi * tone * np.arange(blocks.size) / RATE).reshape(blocks.shape)
+    return np.angle((blocks * carrier * np.hanning(BLOCK)).sum(axis=1))
 
 
 def jumps(signal, tone):
-    """Blocks of 10 ms whose phase against a steady tone differs from the block before."""
-    size = RATE // 100
-    blocks = signal[: len(signal) // size * size].reshape(-1, size)
-    carrier = np.exp(-2j * np.pi * tone * np.arange(blocks.size) / RATE).reshape(blocks.shape)
-    phase = np.angle((blocks * carrier * np.hanning(size)).sum(axis=1))
-    step = np.abs(np.angle(np.exp(1j * np.diff(phase))))
-    return int((step > 0.02).sum())
+    """Which blocks are followed by one with a different phase."""
+    step = np.abs(np.angle(np.exp(1j * np.diff(phases(signal, tone)))))
+    return np.flatnonzero(step > 0.02)
+
+
+def slips(heard):
+    """First frame and shift in ms of every place where the tones moved. Above 0: audio was added, below 0: it is missing.
+
+    Both tones repeat together every 25 ms, so a shift is only known up to a multiple of that.
+    """
+    phase = np.array([phases(heard[:, channel].astype(float), tone) for channel, tone in enumerate(TONES)])
+    moved = np.unique(np.concatenate([jumps(heard[:, channel].astype(float), tone) for channel, tone in enumerate(TONES)]))
+    shifts = np.arange(-RATE // 80, RATE // 80)
+    expected = np.exp(-2j * np.pi * np.outer(TONES, shifts) / RATE)
+    found = []
+    for run in np.split(moved, np.flatnonzero(np.diff(moved) > 1) + 1) if len(moved) else []:
+        change = np.exp(1j * (phase[:, run[-1] + 1] - phase[:, run[0]]))
+        shift = shifts[np.abs(expected - change[:, None]).sum(axis=0).argmin()]
+        found.append(((run[0] + 1) * BLOCK, shift * 1000 / RATE))
+    return found
 
 
 def check_tones(label, sink, microphone, seconds, play=None, listen=None):
     player = Player(sink, play)
     with player.stream:
         time.sleep(1.0)
-        heard, flags = record(microphone, seconds, listen)
-    heard = heard[RATE // 2:]  # the start of the recording
+        recording = Recording(microphone, seconds, listen)
+    skipped = RATE // 2  # the start of the recording
+    heard = recording.sound[skipped:]
     if not len(heard):
         check(label, False, "no frames arrived")
         return
@@ -88,8 +145,23 @@ def check_tones(label, sink, microphone, seconds, play=None, listen=None):
         check(f"{label}, {side}: {tone:.0f} Hz at the level played", abs(peak - tone) < 1 and abs(level - AMPLITUDE) < 0.01,
               f"{peak:.2f} Hz, amplitude {level:.4f}")
         check(f"{label}, {side}: nothing else", noise < -60, f"{noise:.1f} dB below the tone")
-        check(f"{label}, {side}: no gap", (n := jumps(signal, tone)) == 0, f"{n} jumps in {len(signal) / RATE:.1f} s")
-    print(f"       stream warnings from Windows: playing {player.flags}, recording {flags}", flush=True)
+        check(f"{label}, {side}: no gap", (n := len(jumps(signal, tone))) == 0, f"{n} jumps in {len(signal) / RATE:.1f} s")
+    print(f"       stream warnings from Windows: playing {player.flags}, recording {recording.flags}", flush=True)
+
+    def waits(start, end):
+        return ", ".join(f"{name} {calls.longest(recording.start + start, recording.start + end):.1f} ms" for name, calls in
+                         (("playing", player.calls), ("recording", recording.calls), ("sleep of 2 ms", recording.sleeps)))
+
+    print(f"       longest waits: {waits(0, seconds)}", flush=True)
+    found = slips(heard)
+    for frame, shift in found[:10]:
+        at = recording.arrived(skipped + frame)
+        # What was played needs time to get here, and after a standstill the sleep may end last.
+        print(f"       slip at {at:.3f} s: {shift:+.2f} ms, or 25 ms more or less; longest waits around it: "
+              f"{waits(at - 0.2, at + 0.05)}", flush=True)
+    if found:
+        silent = ~heard.any(axis=1)  # a single one is just both tones passing zero
+        print(f"       {len(found)} slips, {int((silent[1:] & silent[:-1]).sum())} frames of silence", flush=True)
 
 
 def main():
@@ -99,7 +171,7 @@ def main():
         print("HushCore Sink or HushCore Microphone is missing", file=sys.stderr)
         return 2
 
-    quiet, _ = record(microphone, 2.0)
+    quiet = Recording(microphone, 2.0).sound
     check("nothing playing: silence arrives", len(quiet) > RATE and not quiet.any(), f"{len(quiet)} frames, peak {np.abs(quiet).max(initial=0):.6f}")
     check_tones("shared mode", sink, microphone, SECONDS)
 
@@ -108,7 +180,7 @@ def main():
     start, silent = time.monotonic(), 0
     for _ in range(REOPENS):
         with Player(sink).stream:
-            heard, _ = record(microphone, 0.15)
+            heard = Recording(microphone, 0.15).sound
         silent += not heard.any()
     check(f"opened and closed {REOPENS} times", silent == 0, f"{time.monotonic() - start:.1f} s, {silent} without sound")
     check_tones("after reopening", sink, microphone, 3.0)
