@@ -252,21 +252,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash tools/linux-docker/run.sh
 
+  # The driver is installed on the runner, which allows test-signed drivers, and audio goes through it. If it
+  # brings the machine down, the job ends at its time limit without a log.
   windows-driver:
     runs-on: windows-2022
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
-
-      - name: Test-signing certificate
-        shell: pwsh
-        run: |
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=WDKTestCert HushCore" `
-              -CertStoreLocation Cert:\LocalMachine\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(1)
-          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-          Import-Certificate -FilePath "$env:RUNNER_TEMP\hushcore-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
 
       - name: Build x64 and ARM64
         shell: pwsh
@@ -295,21 +289,73 @@ jobs:
           $infverif = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools\*\x64\infverif.exe" |
               Sort-Object FullName | Select-Object -Last 1
           if (-not $infverif) { throw 'infverif.exe not found: the WDK is missing on this runner' }
+          # Two runs: the modes exclude each other, and with both, InfVerif prints its help and reports success.
           foreach ($platform in 'x64', 'ARM64') {
-            & $infverif.FullName /w /u "dist\driver\windows\$platform\HushCoreAudio.inf"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($mode in '/h', '/u') {
+              & $infverif.FullName $mode "dist\driver\windows\$platform\HushCoreAudio.inf"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
 
-      # The public half only; the private key stays in this runner's certificate store.
-      - name: Add the test certificate
+      # The WDK signs with a certificate that it makes itself. Everyone who installs the package must trust
+      # exactly that one, so both platforms need the same.
+      - name: Trust the test certificate
         shell: pwsh
-        run: Copy-Item "$env:RUNNER_TEMP\hushcore-test.cer" dist\driver\windows\
+        run: |
+          $shipped = (Get-PfxCertificate dist\driver\windows\hushcore-test.cer).Thumbprint
+          foreach ($platform in 'x64', 'ARM64') {
+            foreach ($file in 'HushCoreAudio.cat', 'HushCoreAudio.sys') {
+              $signer = (Get-AuthenticodeSignature "dist\driver\windows\$platform\$file").SignerCertificate.Thumbprint
+              if ($signer -ne $shipped) { throw "$platform\$file is not signed by hushcore-test.cer" }
+            }
+          }
+          foreach ($store in 'Root', 'TrustedPublisher') {
+            Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hushcore-driver-windows-testsigned
           path: dist/driver/windows/
           if-no-files-found: error
+
+      # All of Driver Verifier's standard checks but I/O verification (0x10): with that one, Microsoft's own
+      # sample driver brings these machines down too. An error found by the others stops the machine.
+      - name: Get ready for audio and turn Driver Verifier on
+        shell: pwsh
+        run: |
+          verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service AudioEndpointBuilder, Audiosrv
+          # Windows Server does not let programs use the microphone.
+          $key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty (Split-Path $key) Value Allow
+          Set-ItemProperty $key Value Allow
+          python -m pip install numpy sounddevice
+          exit $LASTEXITCODE
+
+      - name: Install the driver
+        timeout-minutes: 3
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+
+      - name: Loopback test
+        timeout-minutes: 5
+        run: python driver\windows\tests\loopback_test.py
+
+      # Driver Verifier looks for lost memory when the driver is unloaded.
+      - name: Uninstall, install again, uninstall
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          foreach ($script in 'uninstall-driver.ps1', 'install-driver.ps1', 'uninstall-driver.ps1') {
+            $arguments = if ($script -like 'install*') { @('-AllowTestSigned') } else { @() }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\$script" @arguments
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $left = Get-PnpDevice -PresentOnly | Where-Object { "$($_.FriendlyName) $($_.InstanceId)" -like '*HushCore*' }
+          if ($left) { $left; throw 'something of the driver is left' }
 
   # GitHub's macOS runners allow passwordless sudo, so the plug-in is installed into coreaudiod and
   # exercised for real, then removed.

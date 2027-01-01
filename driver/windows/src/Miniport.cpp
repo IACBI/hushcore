@@ -1,7 +1,7 @@
 // HushCore Virtual Audio: filter descriptors, format rules and the WaveRT and topology miniports.
 //
 // The four filters are fixed at compile time, in the shape the audio endpoint builder walks:
-//   render:  [wave: host IN (0) -> bridge OUT (1)] => [topology: bridge IN (0) -> speaker OUT (1)]
+//   render:  [wave: host IN (0) -> bridge OUT (1)] => [topology: bridge IN (0) -> line OUT (1)]
 //   capture: [topology: microphone IN (0) -> bridge OUT (1)] => [wave: bridge IN (1) -> host OUT (0)]
 // "=>" is a PcRegisterPhysicalConnection. The physical (outermost) topology pin carries the
 // endpoint name GUID; the INF maps it to "HushCore Sink" / "HushCore Microphone" under
@@ -18,12 +18,14 @@ const GUID g_RenderEndpointName =
 const GUID g_CaptureEndpointName =
     { 0x9a2675be, 0xefce, 0x4cec, { 0xbc, 0x09, 0x93, 0xcd, 0xbc, 0x80, 0x64, 0x95 } };
 
-// Wave data range: 48 kHz, stereo, 32-bit float. STATIC_ GUIDs are used because the
-// static initializers below must be compile-time constants.
+// Wave data range: 48 kHz, stereo, 32-bit PCM. Windows makes an endpoint only for a pin that takes PCM;
+// one with nothing but float stays "not present". Applications still use float in shared mode, where the
+// audio engine converts. STATIC_ GUIDs are used because the static initializers below must be
+// compile-time constants.
 KSDATARANGE_AUDIO g_WaveDataRange = {
     { sizeof(KSDATARANGE_AUDIO), 0, 0, 0,
       STATIC_KSDATAFORMAT_TYPE_AUDIO,
-      STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+      STATIC_KSDATAFORMAT_SUBTYPE_PCM,
       STATIC_KSDATAFORMAT_SPECIFIER_WAVEFORMATEX },
     HushChannels, 32, 32, HushSampleRate, HushSampleRate
 };
@@ -43,12 +45,12 @@ PKSDATARANGE g_TopologyPinRanges[] = { &g_TopologyDataRange };
 KSDATAFORMAT_WAVEFORMATEXTENSIBLE g_FixedFormat = {
     { sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE), 0, 0, 0,
       STATIC_KSDATAFORMAT_TYPE_AUDIO,
-      STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+      STATIC_KSDATAFORMAT_SUBTYPE_PCM,
       STATIC_KSDATAFORMAT_SPECIFIER_WAVEFORMATEX },
     { { WAVE_FORMAT_EXTENSIBLE, 2, 48000, 384000, 8, 32, 22 },
       { 32 },
       KSAUDIO_SPEAKER_STEREO,
-      STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT }
+      STATIC_KSDATAFORMAT_SUBTYPE_PCM }
 };
 
 // Wave filters: pin 0 is the host streaming pin (one instance), pin 1 the bridge to topology.
@@ -74,7 +76,8 @@ const PCPIN_DESCRIPTOR g_WaveCapturePins[] = {
         &KSCATEGORY_AUDIO, nullptr, 0 } }
 };
 
-// Topology filters: a bridge pin facing the wave filter and the named physical pin.
+// Topology filters: a bridge pin facing the wave filter and the named physical pin. For a speaker pin
+// Windows ignores the name and shows "Speakers".
 const PCPIN_DESCRIPTOR g_TopologyRenderPins[] = {
     { 0, 0, 0, nullptr,
       { 0, nullptr, 0, nullptr,
@@ -83,7 +86,7 @@ const PCPIN_DESCRIPTOR g_TopologyRenderPins[] = {
     { 0, 0, 0, nullptr,
       { 0, nullptr, 0, nullptr,
         1, g_TopologyPinRanges, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
-        &KSNODETYPE_SPEAKER, &g_RenderEndpointName, 0 } }
+        &KSNODETYPE_LINE_CONNECTOR, &g_RenderEndpointName, 0 } }
 };
 
 const PCPIN_DESCRIPTOR g_TopologyCapturePins[] = {
@@ -163,7 +166,7 @@ BOOLEAN HushIsFixedFormat(_In_ PKSDATAFORMAT DataFormat, _In_ ULONG Size)
         return FALSE;
     }
     if (!IsEqualGUID(format.DataFormat.MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
-        !IsEqualGUID(format.DataFormat.SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ||
+        !IsEqualGUID(format.DataFormat.SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
         !IsEqualGUID(format.DataFormat.Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
         return FALSE;
     }
@@ -175,7 +178,7 @@ BOOLEAN HushIsFixedFormat(_In_ PKSDATAFORMAT DataFormat, _In_ ULONG Size)
         wfx.nAvgBytesPerSec != HushSampleRate * HushFrameBytes) {
         return FALSE;
     }
-    if (!IsEqualGUID(format.WaveFormatExt.SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ||
+    if (!IsEqualGUID(format.WaveFormatExt.SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
         format.WaveFormatExt.dwChannelMask != KSAUDIO_SPEAKER_STEREO) {
         return FALSE;
     }
@@ -199,7 +202,7 @@ NTSTATUS HushDataRangeIntersection(_In_ PKSDATARANGE DataRange,
 
     const KSDATARANGE_AUDIO* range = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
     if (!IsEqualGUID(range->DataRange.MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
-        !IsEqualGUID(range->DataRange.SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ||
+        !IsEqualGUID(range->DataRange.SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
         !IsEqualGUID(range->DataRange.Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
         return STATUS_NO_MATCH;
     }

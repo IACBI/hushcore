@@ -21,7 +21,7 @@
 #define SIZEOF_ARRAY(ar) (sizeof(ar) / sizeof((ar)[0]))
 #endif
 
-// Fixed format on both pins: 48 kHz, stereo, 32-bit IEEE float. The loopback is a byte copy.
+// Fixed format on both pins: 48 kHz, stereo, 32-bit PCM. The loopback is a byte copy.
 constexpr ULONG HushSampleRate = 48000;
 constexpr ULONG HushChannels = 2;
 constexpr ULONG HushFrameBytes = 8;

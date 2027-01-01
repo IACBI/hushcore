@@ -153,11 +153,12 @@ NTSTATUS HushRegisterEndpoints(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp,
 {
     PAGED_CODE();
 
-    // Subdevice names are writable buffers because PcRegisterSubdevice takes PWCHAR.
-    wchar_t renderWave[] = L"WaveRender";
-    wchar_t renderTopology[] = L"TopologyRender";
-    wchar_t captureWave[] = L"WaveCapture";
-    wchar_t captureTopology[] = L"TopologyCapture";
+    // PcRegisterSubdevice takes PWCHAR and keeps the pointer: Windows opens the filters by these names
+    // later, so they must outlive this call. On the stack, every open failed and no endpoint appeared.
+    static wchar_t renderWave[] = L"WaveRender";
+    static wchar_t renderTopology[] = L"TopologyRender";
+    static wchar_t captureWave[] = L"WaveCapture";
+    static wchar_t captureTopology[] = L"TopologyCapture";
 
     NTSTATUS status = RegisterDirection(DeviceObject, Irp, ResourceList, Adapter, FALSE,
                                         renderWave, renderTopology);

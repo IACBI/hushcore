@@ -6,7 +6,8 @@
 .DESCRIPTION
     Needs Visual Studio 2022 with the Windows Driver Kit extension (WDK 10.0.26100). The
     project is built with msbuild; vswhere locates msbuild.exe. The package consists of
-    HushCoreAudio.sys, HushCoreAudio.inf and HushCoreAudio.cat.
+    HushCoreAudio.sys, HushCoreAudio.inf and HushCoreAudio.cat. The WDK signs it with a test
+    certificate that it makes itself; its public half is written to dist\driver\windows\hushcore-test.cer.
 
 .PARAMETER Configuration
     Release (default) or Debug.
@@ -79,6 +80,17 @@ foreach ($file in $packageFiles) {
 $manifestPath = Join-Path $distDir 'HushCoreAudio.sha256'
 [IO.File]::WriteAllLines($manifestPath, [string[]]$manifestLines, [Text.Encoding]::ASCII)
 Write-Host "manifest: $manifestPath"
+
+# A test machine must trust exactly the certificate that signed the package, or Windows asks for a
+# confirmation that nobody can give in a script.
+$signer = (Get-AuthenticodeSignature -LiteralPath (Join-Path $distDir 'HushCoreAudio.cat')).SignerCertificate
+if ($null -eq $signer) {
+    throw 'The built catalog is not signed.'
+}
+$certificatePath = Join-Path (Split-Path -Parent $distDir) 'hushcore-test.cer'
+[IO.File]::WriteAllBytes($certificatePath,
+    $signer.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+Write-Host "test certificate: $certificatePath ($($signer.Subject))"
 
 Write-Host "package: $distDir"
 exit 0

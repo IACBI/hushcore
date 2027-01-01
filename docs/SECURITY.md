@@ -67,10 +67,12 @@ identifier until a fix is published.
 
 ## Not yet verified
 
-The review was static. The kernel driver and the Core Audio plug-in have not run under Driver
-Verifier, Static Driver Verifier or a fuzzer. Before a signed release, run Driver Verifier with
-standard settings plus special pool on a test machine, Static Driver Verifier on the project, and
-the WDK's audio WHQL tests that apply to virtual devices.
+The review was static. CI loads the Windows driver under Driver Verifier (special pool, forced IRQL checking,
+pool tracking, deadlock detection, security and miscellaneous checks), but without I/O verification, which the CI
+machines do not survive even with Microsoft's sample driver. Neither the driver nor the Core Audio plug-in has run
+under a fuzzer, and the driver not under Static Driver Verifier. Before a signed release, run Driver Verifier with
+all standard settings on a test machine, Static Driver Verifier on the project, and the WDK's audio WHQL tests that
+apply to virtual devices.
 
 ## Reporting a vulnerability
 
