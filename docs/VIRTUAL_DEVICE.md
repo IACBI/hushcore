@@ -23,7 +23,7 @@ its folder. Each release also publishes one archive per component, plus `SHA256S
 its line in `SHA256SUMS` before extracting. Each archive keeps the repository layout, so run the script
 from the extracted folder:
 
-| Platform | Archive (`<tag>` is for example `v0.1.1`) | Then |
+| Platform | Archive (`<tag>` is for example `v0.1.2`) | Then |
 | --- | --- | --- |
 | Windows, engine | `hushcore-engine-<tag>-windows-x64.zip` | copy `hushcore-engine.exe` into `backend\bin` |
 | Windows, driver | `hushcore-driver-<tag>-windows-testsigned.zip` | `powershell -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned` as administrator |
@@ -55,7 +55,7 @@ platform.
   feed its own output back).
 - **Latency.** The virtual device adds one or two of its own periods (Windows: the WASAPI engine
   period, about 10 ms; macOS: two IO buffers; Linux: the PipeWire quantum).
-- **Formats.** Windows: 48 kHz stereo float, fixed (Windows converts for apps). macOS: 44.1 or
+- **Formats.** Windows: 48 kHz stereo, 32-bit PCM, fixed (Windows converts for apps). macOS: 44.1 or
   48 kHz stereo float; both HushCore devices switch rate together. Linux: whatever the server
   negotiates.
 - **Device loss.** If the physical microphone or the sink disappears (unplug, rate change, sleep,

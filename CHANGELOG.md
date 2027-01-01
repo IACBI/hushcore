@@ -5,6 +5,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-01
+
 ### Added
 
 - The dashboard says when audio processing needs more than 80 % of its time for three seconds, so that the voice may
