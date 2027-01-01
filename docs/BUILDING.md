@@ -24,6 +24,12 @@ cd frontend && npm ci && npm test && npm run build
 `run.bat` (Windows) and `run.sh` (macOS, Linux) build the dashboard and the engine, create `venv` on first
 start, and then launch the backend on `http://127.0.0.1:8000`. They do not run the tests.
 
+`backend/requirements.txt` says what the backend needs, `backend/requirements.lock` which versions the launchers install,
+with their hashes, for Python 3.10 to 3.14. After a change to the first file, run the command at the top of the second one
+([uv](https://docs.astral.sh/uv/) needed); CI fails when they do not match. Add `--upgrade` to move to the newest versions,
+then run the tests. A weekly CI run tests the newest versions that the first file allows and looks for published
+vulnerabilities.
+
 Engine diagnostics, all with output muted where audio runs:
 
 | Command | What it shows |

@@ -94,11 +94,17 @@ python -m venv --clear venv || goto venv_failed
 "%VENV_PY%" -m pip install --quiet --upgrade pip || echo [WARNING] Could not upgrade pip. Continuing with the bundled version.
 
 :venv_ready
-rem The stamp is a copy of the requirements file kept inside venv, so pip runs only after a change.
-fc /b "backend\requirements.txt" "venv\.deps-installed" >nul 2>nul && goto deps_ready
+rem The lock holds the exact packages this version was tested with. They may have no build for a newer Python.
+set "REQUIREMENTS=backend\requirements.lock"
+"%VENV_PY%" -c "import sys; sys.exit(0 if (3, 15) > sys.version_info else 1)" && goto deps_chosen
+set "REQUIREMENTS=backend\requirements.txt"
+echo [WARNING] HushCore was tested with Python 3.10 to 3.14. The newest packages are used with this Python.
+:deps_chosen
+rem The stamp is a copy of that file kept inside venv, so pip runs only after a change.
+fc /b "%REQUIREMENTS%" "venv\.deps-installed" >nul 2>nul && goto deps_ready
 echo Installing core dependencies...
-"%VENV_PY%" -m pip install --quiet -r "backend\requirements.txt" || goto deps_failed
-copy /y "backend\requirements.txt" "venv\.deps-installed" >nul
+"%VENV_PY%" -m pip install --quiet -r "%REQUIREMENTS%" || goto deps_failed
+copy /y "%REQUIREMENTS%" "venv\.deps-installed" >nul
 :deps_ready
 
 echo.
@@ -216,7 +222,7 @@ echo [ERROR] Could not create the virtual environment in venv.
 goto fail_pause
 
 :deps_failed
-echo [ERROR] Installing backend\requirements.txt failed.
+echo [ERROR] Installing %REQUIREMENTS% failed.
 goto fail_pause
 
 :fail_pause
