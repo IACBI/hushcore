@@ -1,0 +1,39 @@
+name: Test the macOS plug-in
+description: >
+  Builds the plug-in, installs it into coreaudiod, sends audio through it and removes it again. GitHub's macOS
+  machines allow sudo without a password.
+
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      run: |
+        sw_vers; uname -m
+        bash scripts/macos/build-plugin.sh
+        make -C driver/macos build/loopback_test
+
+    - name: Install
+      shell: bash
+      run: |
+        sudo bash scripts/macos/install-plugin.sh
+        driver/macos/build/loopback_test --list
+
+    # Exit status 3: frames arrived but all were silent, which is what macOS delivers without microphone
+    # permission. Every other failure counts.
+    - name: Loopback test
+      shell: bash
+      run: |
+        status=0
+        driver/macos/build/loopback_test || status=$?
+        if [ "$status" -eq 3 ]; then
+          echo "::warning::the loopback signal was not verified: only silence was recorded (no microphone permission on the runner?)"
+          driver/macos/build/loopback_test --delivery-only
+        else
+          exit "$status"
+        fi
+
+    - name: Uninstall
+      if: always()
+      shell: bash
+      run: sudo bash scripts/macos/uninstall-plugin.sh

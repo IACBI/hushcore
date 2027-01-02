@@ -23,7 +23,7 @@ its folder. Each release also publishes one archive per component, plus `SHA256S
 its line in `SHA256SUMS` before extracting. Each archive keeps the repository layout, so run the script
 from the extracted folder:
 
-| Platform | Archive (`<tag>` is for example `v0.1.2`) | Then |
+| Platform | Archive (`<tag>` is for example `v0.1.3`) | Then |
 | --- | --- | --- |
 | Windows, engine | `hushcore-engine-<tag>-windows-x64.zip` | copy `hushcore-engine.exe` into `backend\bin` |
 | Windows, driver | `hushcore-driver-<tag>-windows-testsigned.zip` | `powershell -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned` as administrator |
@@ -93,7 +93,7 @@ platform.
 
 These need real hardware or a signed build and are not covered by CI:
 
-1. Windows VM with test signing: install, both endpoints appear in Sound settings, Discord records
+1. Windows 10 and 11 on x64, with test signing: install, both endpoints appear in Sound settings, Discord records
    HushCore Microphone, uninstall leaves no device and no `oem*.inf` for HushCore.
 2. Unplug and replug the USB microphone while running: `reconnecting`, then `started`, audio resumes.
 3. Sleep and resume the machine while running: same as 2.

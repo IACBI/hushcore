@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from config import load_settings, save_settings, validate_and_coerce
 from engine_client import NativeEngineClient
+import tray
 import virtual_device
 from presets import (
     BUILTIN_PRESETS,
@@ -31,7 +32,7 @@ from presets import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("hushcore")
 
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
 PUBLIC_API_PATHS = frozenset({"/api/health"})
 
 def _resolve_port():
@@ -752,24 +753,7 @@ def _shut_down_audio():
     return False
 
 def create_tray_icon():
-    import pystray
-    from PIL import Image, ImageDraw
-
-    def create_icon_image():
-        img = Image.new("RGBA", (64, 64), (8, 8, 12, 255))
-        draw = ImageDraw.Draw(img)
-        # Draw outer neon cyan circle
-        draw.ellipse([8, 8, 56, 56], outline=(0, 242, 254, 255), width=4)
-        # Draw neon pink 'H'
-        draw.rectangle([22, 18, 26, 46], fill=(255, 0, 127, 255))
-        draw.rectangle([38, 18, 42, 46], fill=(255, 0, 127, 255))
-        draw.rectangle([22, 30, 42, 34], fill=(255, 0, 127, 255))
-        return img
-
-    def on_open_dashboard(icon, item):
-        webbrowser.open(DASHBOARD_URL)
-
-    def on_toggle_engine(icon, item):
+    def toggle_engine():
         with settings_lock:
             if processor.running.is_set():
                 processor.stop()
@@ -779,30 +763,28 @@ def create_tray_icon():
                 except EngineUnavailableError as e:
                     logger.error("%s", e)
 
-    def get_engine_label(item):
+    def engine_label():
         return "🛑 Stop Audio Engine" if processor.running.is_set() else "⚡ Start Audio Engine"
 
-    def on_exit(icon, item):
+    def leave():
         logger.info("Stopping HushCore server and exiting")
         # os._exit below skips atexit, so the engine process is shut down here.
         _shut_down_audio()
         icon.stop()
         os._exit(0)
 
-    menu = pystray.Menu(
-        pystray.MenuItem("🌐 Open Dashboard", on_open_dashboard),
-        pystray.MenuItem(get_engine_label, on_toggle_engine),
-        pystray.MenuItem("Exit", on_exit)
-    )
-
-    icon = pystray.Icon("HushCore", create_icon_image(), "HushCore Voice Processor", menu)
+    icon = tray.create("HushCore Voice Processor", [
+        ("🌐 Open Dashboard", lambda: webbrowser.open(DASHBOARD_URL)),
+        (engine_label, toggle_engine),
+        ("Exit", leave),
+    ])
     return icon
 
 if __name__ == "__main__":
     # Ensure static directory exists
     os.makedirs(static_path, exist_ok=True)
 
-    logger.info("HushCore backend - system tray initializer")
+    logger.info("HushCore backend")
     logger.info("Dashboard address: %s", DASHBOARD_URL)
 
     server_thread = _start_server()
@@ -817,18 +799,19 @@ if __name__ == "__main__":
         # In a thread: a console browser would block until it is closed.
         threading.Thread(target=webbrowser.open, args=(DASHBOARD_URL,), daemon=True).start()
 
-    # The tray is a convenience: without pystray or a desktop the dashboard keeps working headless.
-    try:
-        tray_icon = create_tray_icon()
-    except Exception as exc:
-        logger.warning("System tray unavailable (%s); running without it. Press Ctrl+C to exit.", exc)
-        tray_icon = None
+    logger.info("Press Ctrl+C to exit")
 
     try:
-        if tray_icon is not None:
-            tray_icon.run()  # blocks the main thread until Exit is chosen
-        else:
-            server_thread.join()
+        # The icon is a convenience: without it, or without a desktop, the dashboard keeps working.
+        try:
+            tray_icon = create_tray_icon()
+            if tray_icon is not None:
+                tray_icon.run()  # blocks the main thread until Exit is chosen
+        except Exception as exc:
+            logger.warning("No tray icon (%s)", exc)
+            tray_icon = None
+        while tray_icon is None and server_thread.is_alive():
+            server_thread.join(0.5)  # on Windows, Ctrl+C does not end a wait without a limit
     except KeyboardInterrupt:
         pass
     finally:

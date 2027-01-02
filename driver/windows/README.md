@@ -5,8 +5,9 @@ virtual audio software is needed. The engine writes to **HushCore Sink** (render
 **HushCore Microphone** (capture). The driver copies frames between the two.
 
 Status: the driver builds in CI for **x64 and ARM64** (Release, test-signed), and `infverif` passes on
-both packages. CI also **installs the x64 package on Windows Server 2022**, sends audio through it under
-Driver Verifier and removes it again (`windows-driver` job in `.github/workflows/ci.yml`). What that leaves
+both packages. CI also **installs it on Windows 11 (ARM64), Windows Server 2025 and Windows Server 2022 (x64)**, sends
+audio through it under Driver Verifier and removes it again (`windows-driver` and `windows-driver-elsewhere` jobs in
+`.github/workflows/ci.yml`). What that leaves
 open is listed under "Not verified" below.
 
 ## Files
@@ -174,11 +175,16 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
 ## Known limitations
 
 - Single render stream, single capture stream (see Limits).
+- A program that answers late loses audio, as with a sound card. In exclusive mode Windows keeps two packets of 10 ms,
+  and the driver plays what they hold: in tests, a program 18 ms late lost nothing and one 20 ms late did. The same
+  happens when the whole machine stands still, in one of two tests already for 15 ms. CI once measured such a slip
+  without knowing the cause. It did not come back in 351 further recordings, 144 of them under load. A program 60 ms late
+  and a machine that stood still for 15 to 50 ms left similar marks, so a late call is the likely cause, but not proven.
 - Position is a byte offset wrapped to the cyclic buffer size, reported as `PlayOffset` and
   `WriteOffset`.
 - Latency is roughly the ring fill, 20 ms in steady state, plus the engine's own buffering.
   `GetHWLatency` reports zero because there is no hardware FIFO.
-- `DriverVer` in the INF is `01/01/2027,0.1.2.0`. The WDK's StampInf step replaces it with the
+- `DriverVer` in the INF is `01/02/2027,0.1.3.0`. The WDK's StampInf step replaces it with the
   date and time of the build, so a later build counts as newer.
 - The uninstaller finds driver packages through `Get-WindowsDriver`, which does not depend on the
   display language. The installer and uninstaller print `pnputil` output as-is and do not parse it.
@@ -186,8 +192,9 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
 
 ## Not verified
 
-- **Windows 10 and 11 clients, ARM64.** CI installs the x64 package on Windows Server 2022, which has the same
-  audio stack but is no client edition. The ARM64 package is built and checked, not loaded.
+- **Windows 10, and Windows 11 on x64.** GitHub has no such machines. CI runs the x64 package on Windows Server 2022
+  and 2025, and the ARM64 package on Windows 11 Enterprise. Server 2025 has the same build number as Windows 11 24H2
+  (26100), but is no client edition. All of them are virtual machines.
 - **Long use and real applications.** The loopback test sends about half a minute of audio through the driver.
   Sleep and resume, and the voice chat programs, have not been tried.
 - **Kernel tooling.** Driver Verifier runs without DDI compliance checking and without I/O verification: with the
@@ -195,20 +202,26 @@ does that when `pnputil /add-driver` stages the package, and refuses files that 
   (see [docs/SECURITY.md](../../docs/SECURITY.md)).
 - **Signing.** Test-signed only. Attestation signing is not done.
 
-## CI steps (windows-2022)
+## CI steps
 
 The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 
 1. Runs `scripts\windows\build-driver.ps1 -Platform x64`, then `-Platform ARM64`.
 2. Runs `infverif.exe /h` and `/u` on both packages.
-3. Checks that `hushcore-test.cer` signed both packages, and trusts it.
+3. Checks that `hushcore-test.cer` signed both packages.
 4. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
-5. Turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`) and installs the x64 package.
+5. Trusts the certificate, turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`) and installs the x64 package.
+   Windows 11 24H2 and Server 2025 do not take these flags without a restart. There the same checks are turned on with
+   `/dif 1 2 4 6 8 9 12 /now` once the driver is loaded, so they cover the tones and the first uninstall, but not the
+   loading.
 6. Runs `tests\loopback_test.py`: a tone per channel goes into HushCore Sink in shared and exclusive mode, and the
    recording of HushCore Microphone must hold these tones at the same level, without a gap and with nothing else.
    The streams are also opened and closed 40 times. It also prints how late Windows called it and, for a slip, how far
    the audio moved; these lines decide nothing.
 7. Uninstalls the driver, installs it again and uninstalls it, and checks that no device is left.
+
+Steps 5 to 7 are `.github/actions/test-windows-driver`. The `windows-driver-elsewhere` job repeats them with the uploaded
+package on `windows-11-arm` and `windows-2025`.
 
 The `driver-rings` job compiles and runs `tests/ring_test.cpp` on Linux.
 

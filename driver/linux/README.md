@@ -80,14 +80,26 @@ WirePlumber and pipewire-pulse, no sound hardware):
 - on-demand modules are removed when the engine quits and when its selftest exits
 - install and uninstall scripts run twice without error and leave no device after a restart
 
+Verified in a virtual machine (`bash tools/linux-vm/run.sh <engine>`, Debian 13, PipeWire 1.4) with the kernel's own sound
+drivers:
+
+- a tone from an ALSA card (`snd-aloop`) reaches HushCore Microphone, also after the machine slept
+- the engine plays into a USB sound card (emulated); when it is unplugged the engine says `reconnecting`, and it plays
+  again once the card is back, also in another USB port
+- the install script and its restart of the audio services under systemd
+
 Not verified:
 
 - the PulseAudio branch of the install and uninstall scripts and `hushcore-virtual-mic.pa` (no PulseAudio
   server in the container; pipewire-pulse only)
-- the systemd restart path (the container has no systemd user session)
-- a real microphone, real unplug, suspend and resume, or Bluetooth devices
+- a physical microphone or sound card, or Bluetooth devices
 - Flatpak and Snap sandboxing
 - the monitor stream (`set_monitor`) is implemented but not exercised by the harness
+
+Known limitation: the engine measures the steps in which the server moves audio on the microphone's side, and uses the
+result for the output too. That holds for `default.clock.min-quantum` and `default.clock.force-quantum`, which apply to
+everything. If only the output runs in longer steps, or the
+steps become longer later, `xruns` keeps rising; starting the engine again helps in the second case.
 
 Known limitation: the audio threads block inside `pa_simple_read` and `pa_simple_write`, which the library
 does not interrupt. When a device is lost, the watchdog reports it and teardown leaves a blocked thread

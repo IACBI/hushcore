@@ -8,3 +8,4 @@ Dockerfile text eol=lf
 *.pa text eol=lf
 *.f32 binary
 tools/linux-docker/** text eol=lf
+tools/linux-vm/** text eol=lf

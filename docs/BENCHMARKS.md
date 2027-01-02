@@ -117,6 +117,7 @@ HushCore Microphone:
 | Recorded level / frequency | −15.1 dBFS, 439.9 Hz |
 | Engine latency (`started`) | 8.6–11 ms |
 | `selftest 10 shared` (before the fill fix) | 5 ms periods; start-up estimate 8.4–9.5 ms, running estimate 20.9–22.7 ms; CPU 0.5–0.6 % avg; 2–3 underruns per run (Docker scheduling), 0 in the streaming check's steady state |
+| PipeWire steps of 1024 frames (21 ms), as in virtual machines | 65–90 ms latency; 5 of 6 recordings of 13 s without a gap, 0.2 % silence in the other. With 0.1.2, 76 % of the sound was missing |
 | Reconnect after the microphone module is unloaded and reloaded | streaming again 0.4 s after reload |
 
 ## Ring policy under drift (simulation)

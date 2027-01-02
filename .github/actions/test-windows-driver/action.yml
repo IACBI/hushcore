@@ -1,0 +1,77 @@
+name: Test the Windows driver
+description: >
+  Installs the package in dist/driver/windows on this machine under Driver Verifier, sends audio through it and
+  removes it again. GitHub's Windows machines allow test-signed drivers. If the driver brings the machine down,
+  the job ends at its time limit without a log.
+
+runs:
+  using: composite
+  steps:
+    # Everyone who installs the package must trust exactly this certificate.
+    - name: Trust the test certificate
+      shell: pwsh
+      run: |
+        foreach ($store in 'Root', 'TrustedPublisher') {
+          Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+        }
+
+    # Driver Verifier's standard checks without I/O verification (0x10) and DDI compliance checking (0x20000).
+    # With the first, Microsoft's own sample driver brings these machines down too. An error that the others
+    # find stops the machine.
+    - name: Get ready for audio and turn Driver Verifier on
+      shell: pwsh
+      run: |
+        Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture
+        if ([Environment]::OSVersion.Version.Build -lt 26100) {
+          verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
+        }
+        Set-Service Audiosrv -StartupType Automatic
+        Start-Service AudioEndpointBuilder, Audiosrv
+        # Windows Server does not let programs use the microphone.
+        $key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged'
+        New-Item $key -Force | Out-Null
+        Set-ItemProperty (Split-Path $key) Value Allow
+        Set-ItemProperty $key Value Allow
+        python -m pip install numpy sounddevice
+        exit $LASTEXITCODE
+
+    # Steps of an action cannot have a time limit of their own.
+    - name: Install the driver
+      shell: bash
+      run: timeout -k 10 3m powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/install-driver.ps1 -AllowTestSigned
+
+    # Windows 11 24H2 and Server 2025 refuse the flags above without a restart. Their syntax for the same checks
+    # needs a loaded driver and ends when the driver is unloaded.
+    - name: Check that Driver Verifier watches the driver
+      shell: pwsh
+      run: |
+        if ([Environment]::OSVersion.Version.Build -ge 26100) {
+          verifier /dif 1 2 4 6 8 9 12 /now /driver HushCoreAudio.sys
+        }
+        $verified = verifier /query
+        $verified
+        if (-not ($verified -match 'HushCoreAudio\.sys.*\bload: *[1-9]')) { throw 'Driver Verifier did not watch the driver' }
+
+    - name: Loopback test
+      shell: bash
+      run: timeout -k 10 5m python driver/windows/tests/loopback_test.py
+
+    # Driver Verifier looks for lost memory when the driver is unloaded.
+    - name: Uninstall, install again, uninstall
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      run: |
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $left = Get-PnpDevice -PresentOnly | Where-Object { "$($_.FriendlyName) $($_.InstanceId)" -like '*HushCore*' }
+        if ($left) { $left; throw 'something of the driver is left' }
+        $verified = verifier /query
+        $verified
+        if ([Environment]::OSVersion.Version.Build -lt 26100 -and -not ($verified -match 'HushCoreAudio\.sys.*\bload: *[1-9]')) {
+          throw 'Driver Verifier did not watch the driver'
+        }
+        exit 0

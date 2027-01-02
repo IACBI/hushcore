@@ -32,7 +32,7 @@ Everything runs on your machine. Audio is processed frame by frame on the CPU an
 - **Live status**: sample rate, estimated latency, CPU load, input and output meters, gate state and a clip indicator, with a spectrum, pulse or 3D cascade visualizer.
 - **Easy and Advanced views**: Easy shows presets and two sliders; Advanced shows the full FX rack.
 - **Themes**: Midnight, Console, Velvet, Daylight and High contrast, or match the system's light or dark setting. Text in every theme meets WCAG AA contrast, and animations respect the system's reduced-motion setting.
-- **Tray icon**: start or stop the engine, open the dashboard or exit, from the notification area.
+- **Tray icon** (Windows and macOS): start or stop the engine, open the dashboard or exit, from the notification area or the menu bar.
 
 ### Requirements
 
@@ -114,7 +114,7 @@ If a device disappears while the engine runs, the dashboard shows **Reconnecting
 
 **Live status.** The readouts under the meters show the sample rate, an estimated latency (one 10 ms processing frame plus the latency of the audio streams, HQ AI and the VST3 plugin) and CPU load as a share of that frame's time budget. When the load stays above 80 % for three seconds, a notice says that your voice may drop out and, with HQ AI on, offers Eco DSP. **Clipping** appears when the output reaches 0.99 of full scale and stays lit for one second after the last clip.
 
-**Tray icon.** Right-click the HushCore icon in the notification area to open the dashboard, start or stop the audio engine, or exit.
+**Tray icon.** Right-click the HushCore icon in the notification area on Windows, or click it in the menu bar on macOS, to open the dashboard, start or stop the audio engine, or exit. On Linux, press Ctrl+C in the terminal to exit.
 
 ### Configuration
 
@@ -149,7 +149,7 @@ npm run dev
 
 `npm test` checks the themes' contrast, the visualizer and the load warning. `npm run dev` serves the dashboard on `http://127.0.0.1:3000` with hot reload, for layout work only. It has no API proxy and the API key comes only from the backend, so its controls cannot reach the backend. For end-to-end testing, run `run.bat --rebuild` and use port 8000.
 
-CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs both on its machines (the driver as x64) and sends audio through them, runs the Linux virtual microphone end to end in Docker, and runs the backend tests on Python 3.10, 3.12, 3.14 and 3.15. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
+CI builds and tests the engine on Windows, macOS and Linux, builds the Windows driver (x64 and ARM64) and the macOS plug-in, installs both on its machines (the driver also on Windows 11 with ARM64, the plug-in also on an Intel Mac) and sends audio through them, runs the Linux virtual microphone end to end in Docker and with real sound drivers in a virtual machine, and runs the backend tests on Python 3.10, 3.12, 3.14 and 3.15. The engine's JSON-lines control protocol is in `engine/PROTOCOL.md`; architecture, building, signing and benchmarks are in [`docs/`](docs/ARCHITECTURE.md).
 
 ### License
 
@@ -180,7 +180,7 @@ Her şey kendi bilgisayarınızda çalışır. Ses kare kare CPU üzerinde işle
 - **Canlı durum**: örnekleme hızı, tahmini gecikme, CPU yükü, giriş ve çıkış ölçerleri, gate durumu, kırpma göstergesi ve spektrum, pulse ya da 3D cascade görselleştiricisi.
 - **Easy ve Advanced görünümleri**: Easy'de hazır ayarlar ile iki kaydırıcı, Advanced'de tüm FX rafı bulunur.
 - **Temalar**: Midnight, Console, Velvet, Daylight ve High contrast; isterseniz panel sistemin açık ya da koyu ayarına uyar. Bütün temalarda metinler WCAG AA kontrastını sağlar, animasyonlar sistemin hareketi azaltma ayarına uyar.
-- **Tepsi simgesi**: bildirim alanından motoru başlatıp durdurun, paneli açın ya da uygulamadan çıkın.
+- **Tepsi simgesi** (Windows ve macOS): bildirim alanından ya da menü çubuğundan motoru başlatıp durdurun, paneli açın ya da uygulamadan çıkın.
 
 ### Gereksinimler
 
@@ -262,7 +262,7 @@ Motor çalışırken bir aygıt kaybolursa panel **Reconnecting to the audio dev
 
 **Canlı durum.** Ölçerlerin altındaki göstergeler örnekleme hızını, tahmini gecikmeyi (bir 10 ms işleme karesi artı ses akışlarının, HQ AI'ın ve VST3 eklentisinin gecikmesi) ve karenin süre bütçesine oranla CPU yükünü verir. Yük üç saniye boyunca %80'in üstünde kalırsa bir uyarı, sesinizin kesilebileceğini söyler; HQ AI açıksa Eco DSP'ye geçmeyi önerir. Çıkış tam ölçeğin 0,99'una ulaştığında **Clipping** uyarısı belirir ve son kırpmadan sonra bir saniye ekranda kalır.
 
-**Tepsi simgesi.** Bildirim alanındaki HushCore simgesine sağ tıklayarak paneli açabilir, ses motorunu başlatabilir ya da durdurabilir veya uygulamadan çıkabilirsiniz.
+**Tepsi simgesi.** Windows'ta bildirim alanındaki HushCore simgesine sağ tıklayarak, macOS'ta menü çubuğundaki simgeye tıklayarak paneli açabilir, ses motorunu başlatabilir ya da durdurabilir veya uygulamadan çıkabilirsiniz. Linux'ta çıkmak için terminalde Ctrl+C'ye basın.
 
 ### Yapılandırma
 
@@ -297,7 +297,7 @@ npm run dev
 
 `npm test` temaların kontrastını, görselleştiriciyi ve yük uyarısını denetler. `npm run dev` paneli `http://127.0.0.1:3000` adresinde canlı yenilemeyle açar, ancak yalnızca arayüz çalışması içindir. API proxy'si yoktur ve API anahtarını yalnızca backend sağlar; bu yüzden kontroller backend'e ulaşamaz. Uçtan uca test için `run.bat --rebuild` çalıştırıp 8000 portunu kullanın.
 
-CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler, ikisini de kendi makinelerine kurup (sürücünün x64 sürümünü) içlerinden ses geçirir; Linux sanal mikrofonunu Docker içinde uçtan uca sınar ve backend testlerini Python 3.10, 3.12, 3.14 ve 3.15'te çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
+CI, motoru Windows, macOS ve Linux'ta derleyip test eder; Windows sürücüsünü (x64 ve ARM64) ve macOS eklentisini derler, ikisini de kendi makinelerine kurup (sürücüyü ARM64 işlemcili Windows 11'e, eklentiyi Intel işlemcili bir Mac'e de) içlerinden ses geçirir; Linux sanal mikrofonunu hem Docker içinde hem de gerçek ses sürücüleri olan bir sanal makinede uçtan uca sınar ve backend testlerini Python 3.10, 3.12, 3.14 ve 3.15'te çalıştırır. Motorun JSON-lines kontrol protokolü `engine/PROTOCOL.md` içinde; mimari, derleme, imzalama ve ölçümler [`docs/`](docs/ARCHITECTURE.md) klasöründedir.
 
 ### Lisans
 
