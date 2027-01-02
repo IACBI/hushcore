@@ -210,7 +210,10 @@ The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 2. Runs `infverif.exe /h` and `/u` on both packages.
 3. Checks that `hushcore-test.cer` signed both packages.
 4. Uploads `dist\driver\windows\` as the `hushcore-driver-windows-testsigned` artifact.
-5. Trusts the certificate, turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`, on newer systems the same checks with `/dif ... /now`) and installs the x64 package.
+5. Trusts the certificate, turns Driver Verifier on for the driver (`/volatile /flags 0x9ab`) and installs the x64 package.
+   Windows 11 24H2 and Server 2025 do not take these flags without a restart. There the same checks are turned on with
+   `/dif 1 2 4 6 8 9 12 /now` once the driver is loaded, so they cover the tones and the first uninstall, but not the
+   loading.
 6. Runs `tests\loopback_test.py`: a tone per channel goes into HushCore Sink in shared and exclusive mode, and the
    recording of HushCore Microphone must hold these tones at the same level, without a gap and with nothing else.
    The streams are also opened and closed 40 times. It also prints how late Windows called it and, for a slip, how far
