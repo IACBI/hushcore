@@ -22,7 +22,13 @@ runs:
       shell: pwsh
       run: |
         Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture
-        verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
+        # Windows 11 24H2 and Server 2025 refuse these flags without a restart and have a new syntax for the same checks.
+        if ([Environment]::OSVersion.Version.Build -ge 26100) {
+          verifier /dif 1 2 4 6 8 9 12 /now /driver HushCoreAudio.sys
+        } else {
+          verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
+        }
+        verifier /querysettings
         Set-Service Audiosrv -StartupType Automatic
         Start-Service AudioEndpointBuilder, Audiosrv
         # Windows Server does not let programs use the microphone.

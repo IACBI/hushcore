@@ -274,7 +274,8 @@ try {
 
     if ([string]::IsNullOrEmpty($PackagePath)) {
         $arch = 'x64'
-        if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+        # PROCESSOR_ARCHITECTURE says AMD64 in a shell that an emulated x64 program started.
+        if (@(Get-CimInstance Win32_Processor)[0].Architecture -eq 12) {
             $arch = 'ARM64'
         }
         $PackagePath = Join-Path $repoRoot ('dist\driver\windows\' + $arch)

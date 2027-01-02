@@ -11,6 +11,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
   (`default.clock.min-quantum` of 1024 or more). Three quarters of the output were gaps, because the buffers were made
   for 5 ms and PipeWire took 21 ms at once. The engine now measures this when it starts, which takes about 0.1 s, and
   makes its buffers fit. That adds latency only where it is needed: 65 to 90 ms in total with steps of 21 ms.
+- On ARM64, `install-driver.ps1` took the x64 driver when it was started from an x64 program such as Git Bash, and the
+  devices did not appear.
 
 ### Changed
 
