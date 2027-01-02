@@ -236,8 +236,8 @@ def devices_event(engine):
     return engine.wait("devices", 10)
 
 
-def record_hushcore_mic(seconds):
-    """Records HushCore Microphone with parec; returns the raw float32 samples."""
+def record_hushcore_mic(seconds, device="hushcore_mic"):
+    """Records HushCore Microphone, or another device, with parec; returns the raw float32 samples."""
     proc = run(
         [
             "timeout",
@@ -245,7 +245,7 @@ def record_hushcore_mic(seconds):
             "INT",
             str(seconds),
             "parec",
-            "--device=hushcore_mic",
+            f"--device={device}",
             "--format=float32le",
             f"--rate={RATE}",
             "--channels=1",
@@ -273,6 +273,16 @@ def analyze(samples):
     spectrum[0] = 0.0
     peak_hz = float(np.argmax(spectrum)) * RATE / x.size
     return dbfs, peak_hz
+
+
+def expect_few_gaps(samples, label):
+    """Long steps of the server and cards with clocks of their own may cost two gaps until the engine has its
+    reserve (`Cushion` in engine/src/audio/core/ring.rs)."""
+    silent = np.abs(samples[int(SKIP_SECONDS * RATE):]) < 1e-6
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], silent, [0]))))
+    lengths = (edges[1::2] - edges[::2]) * 1000 / RATE
+    gaps = [round(float(ms), 1) for ms in lengths if ms >= 1]  # a shorter one is the tone passing zero
+    check(len(gaps) <= 2, f"{label}: at most two gaps", f"{gaps} ms")
 
 
 def steady_xruns(engine, started_at):
@@ -427,6 +437,30 @@ def test_persistent(args, engines, feeder_holder):
           "uninstall: no HushCore module left behind")
 
 
+def test_long_steps(args, engines, feeder_holder):
+    """PipeWire moves audio in steps of at least 1024 frames (21 ms) in virtual machines."""
+    drop_in = os.path.join(os.path.dirname(xdg_drop_in()), "99-long-steps.conf")
+    os.makedirs(os.path.dirname(drop_in), exist_ok=True)
+    with open(drop_in, "w") as file:
+        file.write("context.properties = { default.clock.min-quantum = 1024 }\n")
+    try:
+        feeder_holder[0].stop()
+        run(["bash", os.path.join(args.here, "audio-stack.sh"), "restart"], timeout=120)
+        feeder_holder[0] = start_fake_mic()
+        engine = Engine(args.engine, args.engine_log)
+        engines.append(engine)
+        engine.send(start_command(FAKE_MIC))
+        started = engine.wait("started", 15)
+        check(started["input_period_ms"] >= 21, "long steps: noticed", f"{started['input_period_ms']} ms")
+        time.sleep(1)
+        samples = record_hushcore_mic(RECORD_SECONDS)
+        expect_tone(samples, "long steps")
+        expect_few_gaps(samples, "long steps")
+        check(engine.quit() == 0, "long steps: engine quit exits 0")
+    finally:
+        os.remove(drop_in)
+
+
 def test_selftest(args, feeder_holder):
     feeder_holder[0].stop()
     run(["bash", os.path.join(args.here, "audio-stack.sh"), "restart"], timeout=120)
@@ -464,6 +498,7 @@ def main():
         test_reconnect(args, engine, feeder_holder)
         test_on_demand_cleanup(engine)
         test_persistent(args, engines, feeder_holder)
+        test_long_steps(args, engines, feeder_holder)
         test_selftest(args, feeder_holder)
     except Fail as exc:
         print(f"E2E FAILED: {exc}", file=sys.stderr, flush=True)

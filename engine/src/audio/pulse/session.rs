@@ -15,7 +15,7 @@ use super::connection::{Node, Server, ServerInfo};
 use super::devices::{resolve_input, resolve_monitor, resolve_output};
 use super::modules;
 use super::streams::{self, CaptureJob, RenderJob, CAPTURE_PERIOD_MS, RENDER_PERIOD_MS};
-use crate::audio::core::ring::RingBounds;
+use crate::audio::core::ring::{frames_to_ms, RingBounds};
 use crate::audio::core::{
     join_within, make_rings, spawn_status, Controller, Diagnostics, Processor, Progress, SessionLinks, Shared,
     StartRequest, StatusParams, StoppedOnce, FAIL_CAPTURE, FAIL_RENDER,
@@ -52,6 +52,8 @@ pub struct Session {
     rate: u32,
     bounds: RingBounds,
     frames: usize,
+    /// What the server delivers at once when the session starts, in frames. The output is taken to have the same.
+    step: usize,
     capture_thread: Option<JoinHandle<()>>,
     render_thread: Option<JoinHandle<Consumer<f32>>>,
     status_thread: Option<JoinHandle<()>>,
@@ -157,23 +159,28 @@ impl Session {
         let rate = input.rate;
         let frames = streams::period_frames(rate, CAPTURE_PERIOD_MS);
         let render_frames = streams::period_frames(rate, RENDER_PERIOD_MS);
-        let capture = streams::open(
-            Direction::Record,
-            &input.pulse_name,
-            "HushCore capture",
-            rate,
-            &streams::capture_attr(frames),
-        )?;
+        let open_capture = |step| {
+            let attr = streams::capture_attr(frames, step);
+            streams::open(Direction::Record, &input.pulse_name, "HushCore capture", rate, &attr)
+        };
+        let (mut capture, step) =
+            await_ready(&streams::measure_step(open_capture(frames)?, frames, rate)?).context("capture did not start")?;
+        if step > frames {
+            capture = open_capture(step)?;
+        }
+        let step_ms = frames_to_ms(step as f32, rate);
         let playback = streams::open(
             Direction::Playback,
             &output.pulse_name,
             "HushCore output",
             rate,
-            &streams::playback_attr(render_frames, rate),
+            &streams::playback_attr(render_frames, step, rate),
         )?;
 
         let shared = Arc::new(Shared::new(req.mute_output));
-        let rings = make_rings(rate, CAPTURE_PERIOD_MS, RENDER_PERIOD_MS, RING_PREFILL_PERIODS);
+        // Capture and playback take their long steps at unrelated moments, on average half a step apart.
+        let prefill = RING_PREFILL_PERIODS.max(step_ms / RENDER_PERIOD_MS / 2.0);
+        let rings = make_rings(rate, step_ms, RENDER_PERIOD_MS, prefill);
         let bounds = rings.bounds;
         let processor = Processor::new(
             rate,
@@ -220,6 +227,7 @@ impl Session {
             rate,
             bounds,
             frames,
+            step,
             capture_thread: Some(capture_thread),
             render_thread: Some(render_thread),
             status_thread: None,
@@ -255,20 +263,21 @@ impl Session {
     /// Starts the threads that notice a lost device, then announces the session.
     fn supervise(&mut self, links: &SessionLinks, input: &Node, output: &Node, latency_us: u64) -> Result<()> {
         let shared = &self.shared;
+        let step_ms = frames_to_ms(self.step as f32, self.rate);
         self.watchdog_thread =
             Some(spawn_watchdog(shared.clone(), input.pulse_name.clone(), output.pulse_name.clone())?);
         let params = StatusParams {
             shared: shared.clone(),
             links: links.clone(),
             rate: self.rate,
-            capture_ms: CAPTURE_PERIOD_MS,
-            render_ms: RENDER_PERIOD_MS,
+            capture_ms: step_ms,
+            render_ms: step_ms,
         };
         let started = Event::Started {
             sample_rate: self.rate,
             mode: "shared",
-            input_period_ms: CAPTURE_PERIOD_MS,
-            output_period_ms: RENDER_PERIOD_MS,
+            input_period_ms: step_ms,
+            output_period_ms: step_ms,
             latency_ms: latency_us as f32 / 1000.0,
         };
         self.status_thread = Some(spawn_status(params, started)?);
@@ -290,7 +299,7 @@ impl Session {
             &output.pulse_name,
             "HushCore monitor",
             self.rate,
-            &streams::playback_attr(self.frames, self.rate),
+            &streams::playback_attr(self.frames, self.step, self.rate),
         )?;
         if self.stuck_monitor.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(thread) = self.stuck_monitor.take() {
@@ -392,9 +401,9 @@ impl Drop for Session {
     }
 }
 
-fn await_ready(rx: &Receiver<Result<u64, String>>) -> Result<u64> {
+fn await_ready<T>(rx: &Receiver<Result<T, String>>) -> Result<T> {
     match rx.recv_timeout(READY_TIMEOUT) {
-        Ok(Ok(latency_us)) => Ok(latency_us),
+        Ok(Ok(value)) => Ok(value),
         Ok(Err(message)) => Err(anyhow!(message)),
         Err(_) => Err(anyhow!("thread did not report readiness")),
     }
