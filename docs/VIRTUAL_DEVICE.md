@@ -23,7 +23,7 @@ its folder. Each release also publishes one archive per component, plus `SHA256S
 its line in `SHA256SUMS` before extracting. Each archive keeps the repository layout, so run the script
 from the extracted folder:
 
-| Platform | Archive (`<tag>` is for example `v0.1.2`) | Then |
+| Platform | Archive (`<tag>` is for example `v0.1.3`) | Then |
 | --- | --- | --- |
 | Windows, engine | `hushcore-engine-<tag>-windows-x64.zip` | copy `hushcore-engine.exe` into `backend\bin` |
 | Windows, driver | `hushcore-driver-<tag>-windows-testsigned.zip` | `powershell -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned` as administrator |

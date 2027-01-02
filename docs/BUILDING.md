@@ -139,17 +139,17 @@ package on its platform. Then it creates a **draft** GitHub release. The tag mus
 version in `engine/Cargo.toml`. Starting the workflow by hand (`workflow_dispatch`) runs the same builds
 and keeps the files as the `release-files` artifact without publishing anything.
 
-Assets, for a tag such as `v0.1.2`:
+Assets, for a tag such as `v0.1.3`:
 
 | Asset | Contents |
 | --- | --- |
-| `hushcore-v0.1.2-windows-x64.zip`, `-macos-universal.zip`, `-linux-x64.zip` | HushCore for one platform: launcher, backend, built dashboard, engine, virtual device, licences (`scripts/package-app.sh`) |
-| `hushcore-engine-v0.1.2-windows-x64.zip` | `hushcore-engine.exe`, licences |
-| `hushcore-engine-v0.1.2-macos-universal.zip` | `hushcore-engine` (arm64 and x86_64), licences |
-| `hushcore-engine-v0.1.2-linux-x64.zip` | `hushcore-engine`, licences |
-| `hushcore-driver-v0.1.2-windows-testsigned.zip` | `scripts\windows\install-driver.ps1`, `uninstall-driver.ps1`, `dist\driver\windows\` (x64 and ARM64) |
-| `hushcore-plugin-v0.1.2-macos-adhoc.zip` | `scripts/macos/install-plugin.sh`, `uninstall-plugin.sh`, `dist/driver/macos/` |
-| `hushcore-virtual-mic-v0.1.2-linux.zip` | `driver/linux/`, `scripts/linux/` |
+| `hushcore-v0.1.3-windows-x64.zip`, `-macos-universal.zip`, `-linux-x64.zip` | HushCore for one platform: launcher, backend, built dashboard, engine, virtual device, licences (`scripts/package-app.sh`) |
+| `hushcore-engine-v0.1.3-windows-x64.zip` | `hushcore-engine.exe`, licences |
+| `hushcore-engine-v0.1.3-macos-universal.zip` | `hushcore-engine` (arm64 and x86_64), licences |
+| `hushcore-engine-v0.1.3-linux-x64.zip` | `hushcore-engine`, licences |
+| `hushcore-driver-v0.1.3-windows-testsigned.zip` | `scripts\windows\install-driver.ps1`, `uninstall-driver.ps1`, `dist\driver\windows\` (x64 and ARM64) |
+| `hushcore-plugin-v0.1.3-macos-adhoc.zip` | `scripts/macos/install-plugin.sh`, `uninstall-plugin.sh`, `dist/driver/macos/` |
+| `hushcore-virtual-mic-v0.1.3-linux.zip` | `driver/linux/`, `scripts/linux/` |
 | `SHA256SUMS` | SHA-256 of every archive |
 
 The virtual-device archives keep the repository layout, because the scripts find their files two

@@ -5,6 +5,8 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+## [0.1.3] - 2027-01-02
+
 ### Fixed
 
 - **Broken sound on Linux in virtual machines**, and wherever PipeWire is set to long steps
