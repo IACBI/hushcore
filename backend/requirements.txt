@@ -5,5 +5,4 @@ sounddevice>=0.4.6
 numpy>=1.24
 scipy>=1.10
 pedalboard>=0.9.0
-pystray>=0.19.4
-Pillow>=10.0.0
+pyobjc-framework-Cocoa>=9.0 ; sys_platform == "darwin"

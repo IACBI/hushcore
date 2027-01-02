@@ -252,7 +252,7 @@ jobs:
           engine=$(curl -fs -H "X-API-Key: $key" "http://127.0.0.1:$HUSHCORE_PORT/api/engine")
           echo "$engine"
           grep -q '"active": *"native"' <<< "$engine"
-          if grep -E "Building|Compiling|older|does not run|WARNING. (HQ|Rust)|No module" launcher.log; then
+          if grep -E "Building|Compiling|older|does not run|WARNING. (HQ|Rust)|No module|No tray icon" launcher.log; then
             echo "The package is not complete." >&2
             exit 1
           fi

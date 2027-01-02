@@ -61,13 +61,13 @@ several reviewers, and each finding was traced in the code before it was fixed. 
 
 ## Known open items
 
-Pillow has an advisory without a fixed release (CVE-2026-137940, `ImageMath`). HushCore uses Pillow only to
-draw its tray icon and opens no image files, so the affected code is not reached. CI ignores this one
-identifier until a fix is published.
+None in the packages. CI audits every pinned version; for npm packages, which are only used to build the dashboard, it
+fails from severity high. HushCore used to draw its tray icon with
+Pillow, which has an advisory without a fixed release (CVE-2026-137940), and more for the version that Python 3.10 gets.
+It no longer installs Pillow. An existing `venv` keeps the unused package until you delete that folder; the next start
+creates it again.
 
-Python 3.10 gets Pillow 12.3.0, the last version for it. Its other advisories are fixed in 13.0.0, which needs
-Python 3.11. They concern reading and writing image files and functions that the tray icon does not use. Use
-Python 3.11 or newer if you can: Python 3.10 itself no longer gets security fixes.
+Python 3.10 itself no longer gets security fixes, so use a newer one if you can.
 
 ## Not yet verified
 
