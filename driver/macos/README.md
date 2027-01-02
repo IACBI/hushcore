@@ -163,8 +163,12 @@ Checked in CI on `macos-15`, `macos-15-intel` and `macos-26` (`macos-plugin` and
 Not verified:
 
 - a Mac with sound hardware (GitHub's machines have only a silent virtual device), and macOS versions other than these;
-- the cause of one failure on the Intel machine: in 1 of 21 recordings the tone came back at 419.9 Hz instead of 440, and
-  macOS had left out two calls of the recording program. Whether the plug-in had a part in it is not known;
+- the cause of two failures on the Intel machine, where the tone came back at 419.9 and 431.0 Hz instead of 440. The
+  first was 1 of 21 recordings, and macOS had left out two calls of the recording program. In the second it had left
+  out none. Level and frequency fit about 40 ms of silence, as when macOS leaves out four calls of the playing program,
+  but the test did not count those yet. Whether the plug-in had a part in it is not known. The test now prints the
+  skipped calls of both programs, and for every silence inside the tone whether a program was skipped, the sound was
+  played too late, or it was played in time and lost after that, which would point to the plug-in;
 - a real microphone, and real apps (Discord, OBS, Zoom, QuickTime) recording from HushCore Microphone;
 - sleep, wake and device changes, and long-running stability;
 - Developer ID signing and notarization. The release bundle is ad-hoc signed (see
