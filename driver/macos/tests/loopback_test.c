@@ -9,11 +9,15 @@
  *                                    Use when the runner's microphone permission can
  *                                    silence the recording.
  *
+ * It also prints where macOS skipped one of the two programs and what every silence in the
+ * recording came from. These lines decide nothing.
+ *
  * Exit status is 0 on success, 2 for bad arguments, 3 when frames arrived but every one was
  * silent (what macOS delivers without microphone permission), and 1 on any other failure.
  */
 
 #include <CoreAudio/CoreAudio.h>
+#include <CoreAudio/HostTime.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <math.h>
 #include <stdbool.h>
@@ -37,6 +41,24 @@
 #define STABLE_SKIP_FRAMES 4800u /* skip 0.1 s after the click before measuring */
 #define MIN_MEASURE_FRAMES 48000u
 #define EXIT_SILENT 3
+#define MAX_CALLS 8192u          /* more than a recording has, unless the buffers are tiny */
+#define MAX_LINES 10u
+#define MIN_SILENCE 8u           /* the tone itself is zero for one frame at most */
+
+/* One call of an IO proc: the frames it was for, on the shared sample timeline, and when it ran. */
+typedef struct {
+    double start;
+    uint32_t frames;
+    UInt64 host;
+} Call;
+
+typedef struct {
+    Call calls[MAX_CALLS];
+    uint32_t count;
+} CallLog;
+
+static CallLog gPlayed;
+static CallLog gRecorded;
 
 static struct {
     double sinkBase;
@@ -59,6 +81,13 @@ static void Fail(const char *message)
     fprintf(stderr, "FAIL: %s\n", message);
 }
 
+static void LogCall(CallLog *log, double start, uint32_t frames)
+{
+    if (log->count < MAX_CALLS) {
+        log->calls[log->count++] = (Call){start, frames, AudioGetCurrentHostTime()};
+    }
+}
+
 static OSStatus SinkProc(AudioObjectID inDevice, const AudioTimeStamp *inNow,
                          const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime,
                          AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime,
@@ -78,6 +107,7 @@ static OSStatus SinkProc(AudioObjectID inDevice, const AudioTimeStamp *inNow,
         return noErr;
     }
     uint32_t frames = outOutputData->mBuffers[0].mDataByteSize / (2u * (uint32_t)sizeof(float));
+    LogCall(&gPlayed, inOutputTime->mSampleTime, frames);
     if (!g.sinkBaseSet) {
         g.sinkBase = inOutputTime->mSampleTime;
         g.sinkBaseSet = true;
@@ -119,6 +149,7 @@ static OSStatus MicProc(AudioObjectID inDevice, const AudioTimeStamp *inNow,
         return noErr;
     }
     uint32_t frames = inInputData->mBuffers[0].mDataByteSize / (2u * (uint32_t)sizeof(float));
+    LogCall(&gRecorded, inInputTime->mSampleTime, frames);
     if (!g.micBaseSet) {
         g.micBase = inInputTime->mSampleTime;
         g.micBaseSet = true;
@@ -234,6 +265,103 @@ static bool WaitForRate(AudioObjectID device, Float64 rate, double seconds)
     return NominalRate(device) == rate;
 }
 
+static double HostMs(UInt64 from, UInt64 to)
+{
+    return to >= from ? (double)AudioConvertHostTimeToNanos(to - from) / 1.0e6
+                      : -(double)AudioConvertHostTimeToNanos(from - to) / 1.0e6;
+}
+
+/* Times are printed in seconds after the first frame played. */
+static double Seconds(double sampleTime)
+{
+    return (sampleTime - g.sinkBase) / RATE;
+}
+
+static void PrintSkips(const char *name, const CallLog *log)
+{
+    uint32_t skips = 0;
+    double missed = 0.0, longest = 0.0;
+    for (uint32_t i = 1; i < log->count; i++) {
+        const Call *last = &log->calls[i - 1], *call = &log->calls[i];
+        double wait = HostMs(last->host, call->host);
+        double skipped = call->start - (last->start + last->frames);
+        longest = wait > longest ? wait : longest;
+        if (fabs(skipped) < 0.5) {
+            continue;
+        }
+        missed += skipped;
+        if (++skips <= MAX_LINES) {
+            printf("  %s skipped %.0f frames (%.1f ms) at %.3f s, called %.1f ms after the last time\n", name, skipped,
+                   skipped * 1000.0 / RATE, Seconds(last->start + last->frames), wait);
+        }
+    }
+    printf("%s: %u skips, %.0f frames in all, longest wait between calls %.1f ms%s\n", name, (unsigned)skips, missed, longest,
+           log->count == MAX_CALLS ? " (log full)" : "");
+}
+
+static const Call *CallFor(const CallLog *log, double sampleTime)
+{
+    for (uint32_t i = 0; i < log->count; i++) {
+        const Call *call = &log->calls[i];
+        if (sampleTime > call->start - 0.5 && sampleTime < call->start + call->frames - 0.5) {
+            return call;
+        }
+    }
+    return NULL;
+}
+
+/* What the silence from this frame of the recording on came from. "before" is how long before the
+   recording the sound was asked for, if it was. */
+static const char *Cause(uint32_t index, double *before)
+{
+    double sampleTime = g.micBase + index;
+    const Call *recorded = CallFor(&gRecorded, sampleTime);
+    const Call *played = CallFor(&gPlayed, sampleTime);
+    *before = 0.0;
+    if (recorded == NULL) {
+        return "recording was skipped";
+    }
+    if (played == NULL) {
+        return "playing was skipped";
+    }
+    *before = HostMs(played->host, recorded->host);
+    return *before <= 0.0 ? "played too late" : "played in time";
+}
+
+static void PrintSilence(uint32_t from)
+{
+    uint32_t lines = 0, total = 0;
+    for (uint32_t i = from; i < g.captured;) {
+        uint32_t end = i;
+        while (end < g.captured && g.capture[end] == 0.0f) {
+            end++;
+        }
+        if (end - i < MIN_SILENCE) {
+            i = end + 1;
+            continue;
+        }
+        total += end - i;
+        while (i < end) {
+            double before, next;
+            const char *cause = Cause(i, &before);
+            uint32_t part = i + 1;
+            while (part < end && Cause(part, &next) == cause && fabs(next - before) < 0.1) {
+                part++;
+            }
+            if (++lines <= MAX_LINES) {
+                printf("  silence of %u frames (%.1f ms) at %.3f s: %s", (unsigned)(part - i), (part - i) * 1000.0 / RATE,
+                       Seconds(g.micBase + i), cause);
+                if (before != 0.0) {
+                    printf(" (%.2f ms %s it was recorded)", fabs(before), before > 0.0 ? "before" : "after");
+                }
+                printf("\n");
+            }
+            i = part;
+        }
+    }
+    printf("silence inside the tone: %u frames\n", (unsigned)total);
+}
+
 static int Analyze(void)
 {
     if (g.sinkCallbacks == 0) {
@@ -247,6 +375,8 @@ static int Analyze(void)
     printf("callbacks: sink=%llu mic=%llu micGaps=%llu frames=%u\n",
            (unsigned long long)g.sinkCallbacks, (unsigned long long)g.micCallbacks,
            (unsigned long long)g.micGaps, (unsigned)g.captured);
+    PrintSkips("playing", &gPlayed);
+    PrintSkips("recording", &gRecorded);
     if (g.captured == 0) {
         Fail("microphone IO proc ran but delivered no audio frames");
         return 1;
@@ -281,6 +411,7 @@ static int Analyze(void)
         Fail("recording too short after the click to measure the tone");
         return 1;
     }
+    PrintSilence(from);
     uint32_t count = g.captured - from;
     double sumSquares = 0.0;
     uint32_t positiveCrossings = 0;
