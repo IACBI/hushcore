@@ -4,8 +4,10 @@ Needs Windows with the driver installed, and the packages sounddevice and numpy.
 Exit status: 0 all checks passed, 1 a check failed, 2 the endpoints are missing. Windows must let programs use the
 microphone: when it refuses, it also plays a sound, which would arrive here.
 
-The timing lines decide nothing. They help to tell a machine that stood still from a fault in the driver: when it stood
-still, this program's own sleep is late at the time of the slip as well.
+Windows plays and records with about 20 ms of audio in hand. When the machine stands still for longer than that lasts,
+which virtual machines do now and then, audio is lost with any driver. This program's own sleep is then late as well. So
+a recording that slipped only at such moments says nothing about the driver and is made again, up to ATTEMPTS times. A
+slip without a standstill fails at once.
 """
 import sys
 import time
@@ -19,6 +21,8 @@ AMPLITUDE = 0.25
 SECONDS = 10.0
 REOPENS = 40
 BLOCK = RATE // 100
+STANDSTILL_MS = 10.0  # the sleep of 2 ms normally takes up to 4, rarely 6
+ATTEMPTS = 3
 failures = []
 
 
@@ -123,6 +127,17 @@ def slips(heard):
 
 
 def check_tones(label, sink, microphone, seconds, play=None, listen=None):
+    for attempt in range(1, ATTEMPTS + 1):
+        results, stood_still = measure(sink, microphone, seconds, play, listen)
+        if all(ok for _, ok, _ in results) or not stood_still or attempt == ATTEMPTS:
+            break
+        print(f"       {label}: attempt {attempt} does not count, because the machine stood still at every slip", flush=True)
+    for name, ok, detail in results:
+        check(f"{label}{name}", ok, detail)
+
+
+def measure(sink, microphone, seconds, play, listen):
+    """The checks as (name, passed, detail), and whether there were slips and the machine stood still at each."""
     player = Player(sink, play)
     with player.stream:
         time.sleep(1.0)
@@ -130,8 +145,8 @@ def check_tones(label, sink, microphone, seconds, play=None, listen=None):
     skipped = RATE // 2  # the start of the recording
     heard = recording.sound[skipped:]
     if not len(heard):
-        check(label, False, "no frames arrived")
-        return
+        return [("", False, "no frames arrived")], False
+    results = []
     for channel, tone in enumerate(TONES):
         signal = heard[:, channel].astype(float)
         spectrum = np.abs(np.fft.rfft(signal * np.hanning(len(signal))))
@@ -142,26 +157,34 @@ def check_tones(label, sink, microphone, seconds, play=None, listen=None):
         rest = np.sqrt(np.mean((signal - basis @ fit) ** 2)) + 1e-12
         level, noise = np.hypot(*fit), 20 * np.log10(rest / (AMPLITUDE / np.sqrt(2)))
         side = ("left", "right")[channel]
-        check(f"{label}, {side}: {tone:.0f} Hz at the level played", abs(peak - tone) < 1 and abs(level - AMPLITUDE) < 0.01,
-              f"{peak:.2f} Hz, amplitude {level:.4f}")
-        check(f"{label}, {side}: nothing else", noise < -60, f"{noise:.1f} dB below the tone")
-        check(f"{label}, {side}: no gap", (n := len(jumps(signal, tone))) == 0, f"{n} jumps in {len(signal) / RATE:.1f} s")
+        results += [
+            (f", {side}: {tone:.0f} Hz at the level played", abs(peak - tone) < 1 and abs(level - AMPLITUDE) < 0.01,
+             f"{peak:.2f} Hz, amplitude {level:.4f}"),
+            (f", {side}: nothing else", noise < -60, f"{noise:.1f} dB below the tone"),
+            (f", {side}: no gap", (n := len(jumps(signal, tone))) == 0, f"{n} jumps in {len(signal) / RATE:.1f} s"),
+        ]
     print(f"       stream warnings from Windows: playing {player.flags}, recording {recording.flags}", flush=True)
 
     def waits(start, end):
-        return ", ".join(f"{name} {calls.longest(recording.start + start, recording.start + end):.1f} ms" for name, calls in
-                         (("playing", player.calls), ("recording", recording.calls), ("sleep of 2 ms", recording.sleeps)))
+        start, end = recording.start + start, recording.start + end
+        return [calls.longest(start, end) for calls in (player.calls, recording.calls, recording.sleeps)]
 
-    print(f"       longest waits: {waits(0, seconds)}", flush=True)
-    found = slips(heard)
-    for frame, shift in found[:10]:
+    def describe(found):
+        return "playing {:.1f} ms, recording {:.1f} ms, sleep of 2 ms {:.1f} ms".format(*found)
+
+    print(f"       longest waits: {describe(waits(0, seconds))}", flush=True)
+    found, around = slips(heard), []
+    for frame, shift in found:
         at = recording.arrived(skipped + frame)
         # What was played needs time to get here, and after a standstill the sleep may end last.
-        print(f"       slip at {at:.3f} s: {shift:+.2f} ms, or 25 ms more or less; longest waits around it: "
-              f"{waits(at - 0.2, at + 0.05)}", flush=True)
+        around.append(waits(at - 0.2, at + 0.05))
+        if len(around) <= 10:
+            print(f"       slip at {at:.3f} s: {shift:+.2f} ms, or 25 ms more or less; longest waits around it: "
+                  f"{describe(around[-1])}", flush=True)
     if found:
         silent = ~heard.any(axis=1)  # a single one is just both tones passing zero
         print(f"       {len(found)} slips, {int((silent[1:] & silent[:-1]).sum())} frames of silence", flush=True)
+    return results, bool(found) and all(sleep > STANDSTILL_MS for _, _, sleep in around)
 
 
 def main():

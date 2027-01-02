@@ -217,7 +217,9 @@ The `windows-driver` job in `.github/workflows/ci.yml` does, in order:
 6. Runs `tests\loopback_test.py`: a tone per channel goes into HushCore Sink in shared and exclusive mode, and the
    recording of HushCore Microphone must hold these tones at the same level, without a gap and with nothing else.
    The streams are also opened and closed 40 times. It also prints how late Windows called it and, for a slip, how far
-   the audio moved; these lines decide nothing.
+   the audio moved. If this program's own sleep of 2 ms took more than 10 ms at every slip, the machine stood still and
+   the recording is made again, up to three attempts in all. Every other slip fails at once. A driver that itself
+   stops the machine now and then would look the same, so the log names every attempt that did not count.
 7. Uninstalls the driver, installs it again and uninstalls it, and checks that no device is left.
 
 Steps 5 to 7 are `.github/actions/test-windows-driver`. The `windows-driver-elsewhere` job repeats them with the uploaded
