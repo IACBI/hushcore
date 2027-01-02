@@ -5,6 +5,24 @@ All notable changes to HushCore are listed here, newest first. The format follow
 
 ## [Unreleased]
 
+### Fixed
+
+- **Broken sound on Linux in virtual machines**, and wherever PipeWire is set to long steps
+  (`default.clock.min-quantum` of 1024 or more). Three quarters of the output were gaps, because the buffers were made
+  for 5 ms and PipeWire took 21 ms at once. The engine now measures this when it starts, which takes about 0.1 s, and
+  makes its buffers fit. That adds latency only where it is needed: 65 to 90 ms in total with steps of 21 ms.
+
+### Changed
+
+- The tray icon no longer needs Pillow and pystray. Pillow has a vulnerability without a fixed release
+  (CVE-2026-137940), and more in the version for Python 3.10. HushCore now uses Windows and macOS directly. To remove
+  the old packages from an existing installation, delete the `venv` folder; the next start creates it again.
+- Linux no longer shows a tray icon. The one before had no menu, unless PyGObject had been added to the `venv` by hand.
+  Press Ctrl+C to exit.
+- CI also installs the Windows driver on Windows 11 with ARM64 and on Windows Server 2025, and the macOS plug-in on an
+  Intel Mac and on macOS 26, and sends audio through them. On Linux it runs the engine with real sound drivers in a
+  virtual machine, unplugs the sound card and lets the machine sleep.
+
 ## [0.1.2] - 2027-01-01
 
 ### Added

@@ -93,7 +93,7 @@ platform.
 
 These need real hardware or a signed build and are not covered by CI:
 
-1. Windows VM with test signing: install, both endpoints appear in Sound settings, Discord records
+1. Windows 10 and 11 on x64, with test signing: install, both endpoints appear in Sound settings, Discord records
    HushCore Microphone, uninstall leaves no device and no `oem*.inf` for HushCore.
 2. Unplug and replug the USB microphone while running: `reconnecting`, then `started`, audio resumes.
 3. Sleep and resume the machine while running: same as 2.

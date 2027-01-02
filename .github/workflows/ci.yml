@@ -148,10 +148,6 @@ jobs:
 
       # pip-audit leaves out every package whose marker does not fit this machine, such as the ones for
       # Python 3.10 or macOS. So the markers are removed, and each version of a package gets its own file.
-      #
-      # Two exceptions. The backend uses Pillow only to draw the tray icon and opens no image files:
-      # - CVE-2026-137940 (ImageMath) has no fixed release yet. The step after this one fails as soon as there is one.
-      # - Pillow 12.3.0 is the last one for Python 3.10; its other advisories are fixed in 13.0.0.
       - name: pip-audit
         if: ${{ !cancelled() }}
         run: |
@@ -168,28 +164,14 @@ jobs:
                       raise SystemExit(f"not understood: {line}")
                   continue
               name, version, hashes = pin.groups()
-              if (name, version) == ("pillow", "12.3.0"):
-                  continue
               seen[name] += 1
               with open(f"pins-{seen[name]}.txt", "a") as f:
                   f.write(f"{name}=={version} {hashes}\n")
           EOF
           wc -l pins-*.txt
           for pins in pins-*.txt; do
-            python -m pip_audit -r "$pins" --require-hashes --disable-pip --ignore-vuln CVE-2026-137940
+            python -m pip_audit -r "$pins" --require-hashes --disable-pip
           done
-
-      - name: The Pillow exception is still needed
-        if: ${{ !cancelled() }}
-        run: |
-          python -m pip_audit -r backend/requirements.lock --require-hashes --disable-pip -f json -o audit.json || true
-          python - <<'EOF'
-          import json
-          found = [v for d in json.load(open("audit.json"))["dependencies"] for v in d.get("vulns", [])
-                   if "CVE-2026-137940" in (v["id"], *v["aliases"])]
-          if not found or any(v["fix_versions"] for v in found):
-              raise SystemExit("CVE-2026-137940 has a fix or is gone: require it and remove the exception")
-          EOF
 
   # The loopback rings of the Windows driver and the macOS plug-in, without a kernel or Core Audio.
   driver-rings:
@@ -255,6 +237,18 @@ jobs:
           python -m pytest backend/tests/test_hq_ai.py -q -rs | tee result.txt
           ! grep SKIPPED result.txt | grep -qv HUSHCORE_TEST_VST3
 
+      - name: Tray icon
+        if: runner.os != 'Linux'
+        timeout-minutes: 5  # a lost Ctrl+C would wait for good
+        shell: bash
+        working-directory: .
+        run: python -m pytest backend/tests/test_tray.py -q -rs
+
+      # Core Audio on these machines has a sound device of its own, which is silent.
+      - name: Stream through Core Audio
+        if: runner.os == 'macOS'
+        run: target/release/hushcore-engine selftest 10 shared
+
       - run: cargo clippy --release --locked --all-targets -- -D warnings
 
       - name: Chain benchmark
@@ -276,8 +270,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash tools/linux-docker/run.sh
 
-  # The driver is installed on the runner, which allows test-signed drivers, and audio goes through it. If it
-  # brings the machine down, the job ends at its time limit without a log.
+  # A container has no sound drivers, and the kernel of GitHub's machines has none either. So this one starts a
+  # virtual machine that has them.
+  linux-hardware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libpulse-dev pkg-config qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 666 /dev/kvm
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+
+      - run: cargo build --release --locked --manifest-path engine/Cargo.toml
+
+      - run: bash tools/linux-vm/run.sh engine/target/release/hushcore-engine
+
+  # Builds the driver and tries the x64 one on Windows Server 2022.
   windows-driver:
     runs-on: windows-2022
     timeout-minutes: 20
@@ -323,7 +337,7 @@ jobs:
 
       # The WDK signs with a certificate that it makes itself. Everyone who installs the package must trust
       # exactly that one, so both platforms need the same.
-      - name: Trust the test certificate
+      - name: Both are signed with the certificate that is shipped
         shell: pwsh
         run: |
           $shipped = (Get-PfxCertificate dist\driver\windows\hushcore-test.cer).Thumbprint
@@ -333,9 +347,6 @@ jobs:
               if ($signer -ne $shipped) { throw "$platform\$file is not signed by hushcore-test.cer" }
             }
           }
-          foreach ($store in 'Root', 'TrustedPublisher') {
-            Import-Certificate -FilePath dist\driver\windows\hushcore-test.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
-          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -343,84 +354,59 @@ jobs:
           path: dist/driver/windows/
           if-no-files-found: error
 
-      # Driver Verifier's standard checks without I/O verification (0x10) and DDI compliance checking (0x20000).
-      # With the first, Microsoft's own sample driver brings these machines down too. An error that the others
-      # find stops the machine.
-      - name: Get ready for audio and turn Driver Verifier on
-        shell: pwsh
-        run: |
-          verifier /volatile /flags 0x9ab /adddriver HushCoreAudio.sys
-          Set-Service Audiosrv -StartupType Automatic
-          Start-Service AudioEndpointBuilder, Audiosrv
-          # Windows Server does not let programs use the microphone.
-          $key = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged'
-          New-Item $key -Force | Out-Null
-          Set-ItemProperty (Split-Path $key) Value Allow
-          Set-ItemProperty $key Value Allow
-          python -m pip install numpy sounddevice
-          exit $LASTEXITCODE
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
-      - name: Install the driver
-        timeout-minutes: 3
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
+      - uses: ./.github/actions/test-windows-driver
+        timeout-minutes: 12
 
-      - name: Loopback test
-        timeout-minutes: 5
-        run: python driver\windows\tests\loopback_test.py
+  # The same package on a Windows 11 client with an ARM64 processor, and on the x64 system that has the kernel of
+  # Windows 11 24H2. GitHub has no x64 client.
+  windows-driver-elsewhere:
+    needs: windows-driver
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Driver Verifier looks for lost memory when the driver is unloaded.
-      - name: Uninstall, install again, uninstall
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\install-driver.ps1 -AllowTestSigned
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\uninstall-driver.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $left = Get-PnpDevice -PresentOnly | Where-Object { "$($_.FriendlyName) $($_.InstanceId)" -like '*HushCore*' }
-          if ($left) { $left; throw 'something of the driver is left' }
-          $verified = verifier /query
-          $verified
-          if (-not ($verified -match 'HushCoreAudio\.sys.*\bload: *[1-9]')) { throw 'Driver Verifier did not watch the driver' }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
-  # GitHub's macOS runners allow passwordless sudo, so the plug-in is installed into coreaudiod and
-  # exercised for real, then removed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hushcore-driver-windows-testsigned
+          path: dist/driver/windows/
+
+      - uses: ./.github/actions/test-windows-driver
+        timeout-minutes: 15
+
   macos-plugin:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - run: bash scripts/macos/build-plugin.sh
-
-      - name: Build the loopback test tool
-        run: make -C driver/macos build/loopback_test
-
-      - run: sudo bash scripts/macos/install-plugin.sh
-
-      - run: driver/macos/build/loopback_test --list
-
-      - name: Loopback test
-        # Exit status 3: frames arrived but all were silent, which is what macOS delivers without
-        # microphone permission. Every other failure is a real one.
-        run: |
-          status=0
-          driver/macos/build/loopback_test || status=$?
-          if [ "$status" -eq 3 ]; then
-            echo "::warning::the loopback signal was not verified: only silence was recorded (no microphone permission on the runner?)"
-            driver/macos/build/loopback_test --delivery-only
-          else
-            exit "$status"
-          fi
-
-      - name: Uninstall
-        if: always()
-        run: sudo bash scripts/macos/uninstall-plugin.sh
+      - uses: ./.github/actions/test-macos-plugin
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hushcore-plugin-macos-adhoc
           path: dist/driver/macos/
           if-no-files-found: error
+
+  # A Mac with an Intel processor, and the newest macOS.
+  macos-plugin-elsewhere:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/test-macos-plugin

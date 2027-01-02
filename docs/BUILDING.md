@@ -99,6 +99,13 @@ of HushCore Microphone and an FFT check):
 bash tools/linux-docker/run.sh
 ```
 
+A container has no sound drivers. `tools/linux-vm/run.sh` runs the engine in a virtual machine that has them, unplugs the
+USB sound card and lets the machine sleep. It needs Linux with KVM:
+
+```bash
+bash tools/linux-vm/run.sh engine/target/release/hushcore-engine
+```
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and pull request, and once a week:
@@ -108,12 +115,15 @@ bash tools/linux-docker/run.sh
 | `no-third-party-audio` | ubuntu | no source refers to third-party virtual audio software |
 | `backend` | ubuntu, Python 3.10, 3.12, 3.14 and 3.15 | API, engine client, DSP, device rules, dashboard under its CSP |
 | `frontend` | ubuntu | theme contrast, visualizer and load warning tests, dashboard builds |
-| `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages, except [two for Pillow](SECURITY.md#known-open-items) |
+| `dependency-audit` | ubuntu | no known vulnerabilities in npm, cargo and pip packages |
 | `driver-rings` | ubuntu | loopback ring logic of the Windows driver and the macOS plug-in |
-| `engine` | windows, macos-15, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark |
+| `engine` | windows, macos-15, ubuntu-24.04 | build, tests, clippy `-D warnings`, chain benchmark; the tray icon on Windows and macOS; streaming through Core Audio |
 | `linux-e2e` | ubuntu-24.04 + Docker | audio reaches HushCore Microphone; reconnect; cleanup |
+| `linux-hardware` | ubuntu-24.04 + KVM | on Debian 13, audio comes from a real ALSA driver and goes to HushCore Microphone and a USB sound card; the engine survives sleep and unplugging |
 | `windows-driver` | windows-2022 | driver builds for x64 and ARM64 (test-signed), InfVerif passes on both; the x64 one installs, carries audio unchanged and uninstalls, under Driver Verifier |
+| `windows-driver-elsewhere` | windows-11-arm, windows-2025 | the same package does so on Windows 11 with ARM64 and on Windows Server 2025 |
 | `macos-plugin` | macos-15 | plug-in builds, installs into coreaudiod, runs the loopback test (delivery check only when the recording is silent, as without microphone permission), uninstalls |
+| `macos-plugin-elsewhere` | macos-15-intel, macos-26 | the same on an Intel Mac and on macOS 26 |
 
 Hardware-only checks (a real unplug, sleep/resume, a test-signed driver on a VM) are listed in
 [VIRTUAL_DEVICE.md](VIRTUAL_DEVICE.md#manual-release-checks). What CI does not prove is listed in the

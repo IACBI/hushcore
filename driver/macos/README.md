@@ -12,7 +12,7 @@ install and build wrappers are in `scripts/macos/`.
 
 ## Status
 
-The plug-in is built, installed and tested on the `macos-15` runner in CI (see
+The plug-in is built, installed and tested in CI on macOS 15 (Apple silicon and Intel) and macOS 26 (see
 "Verification status" at the end). It has not been run on a physical Mac.
 
 ## Design
@@ -151,7 +151,8 @@ are not stored in this repository.
 
 ## Verification status
 
-Checked in CI on the `macos-15` runner (`macos-plugin` job in `.github/workflows/ci.yml`):
+Checked in CI on `macos-15`, `macos-15-intel` and `macos-26` (`macos-plugin` and `macos-plugin-elsewhere` jobs in
+`.github/workflows/ci.yml`):
 
 - the bundle compiles for arm64 and x86_64 with `-Werror` and passes `codesign --verify --strict`;
 - `sudo scripts/macos/install-plugin.sh` installs it, `coreaudiod` loads it, and both devices appear;
@@ -161,7 +162,9 @@ Checked in CI on the `macos-15` runner (`macos-plugin` job in `.github/workflows
 
 Not verified:
 
-- physical Macs of any kind (Apple silicon or Intel), and macOS versions other than the runner's;
+- a Mac with sound hardware (GitHub's machines have only a silent virtual device), and macOS versions other than these;
+- the cause of one failure on the Intel machine: in 1 of 21 recordings the tone came back at 419.9 Hz instead of 440, and
+  macOS had left out two calls of the recording program. Whether the plug-in had a part in it is not known;
 - a real microphone, and real apps (Discord, OBS, Zoom, QuickTime) recording from HushCore Microphone;
 - sleep, wake and device changes, and long-running stability;
 - Developer ID signing and notarization. The release bundle is ad-hoc signed (see
